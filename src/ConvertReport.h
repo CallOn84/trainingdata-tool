@@ -28,15 +28,12 @@ class ReportSink {
   // Prints a line to the console and adds it to the log file.
   void Problem(const std::string& text);
 
-  // Number of problem lines so far.
-  size_t problems() const { return problems_; }
   const std::string& log_path() const { return log_path_; }
 
  private:
   const std::string log_path_;
   std::mutex mutex_;
   std::ofstream log_;
-  std::atomic<size_t> problems_{0};
 };
 
 // "~45 s left", "~28 min left", "~2 h 05 min left" or "~3 d 4 h left".

@@ -28,7 +28,6 @@ void ReportSink::Problem(const std::string& text) {
   std::lock_guard<std::mutex> lock(mutex_);
   std::cout << text << std::endl;
   log_ << text << std::endl;  // flushed, so a killed run keeps its log
-  ++problems_;
 }
 
 std::string format_time_left(double seconds) {
