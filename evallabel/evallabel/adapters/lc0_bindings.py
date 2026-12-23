@@ -69,7 +69,6 @@ class Lc0BindingsAdapter(EngineAdapter):
     name = "lc0-bindings"
 
     def __init__(self, weights: str, backend: str = "cuda-fp16", module=None, selfcheck: bool = True):
-        self.weights_path = weights
         self.backend_name = backend
         self._sha = file_sha256(weights)
         self._lcb = module if module is not None else _import_backends()
