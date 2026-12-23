@@ -9,6 +9,48 @@ Writes shard files (`eval_<first game, 9 digits>.bin`, plus `manifest.json`) hol
     python -m evallabel.cli label --pgn kept_10pct.pgn --out labels --adapter maia3 --model maia3-79m \
         --elo-mode game-avg --max-games 2000        # pilot
 
+### lc0 and Stockfish
+
+    # an lc0 net: your own weights or a Maia-1 net (one node per position, the network's own policy and value)
+    python -m evallabel.cli label --pgn kept.pgn --out labels_lc0 --adapter lc0 --weights maia-1900.pb.gz --engine /path/to/lc0 --engines 4
+
+    # Stockfish: one depth-1 MultiPV search per position over every legal move
+    python -m evallabel.cli label --pgn kept.pgn --out labels_sf --adapter stockfish --depth 1 --engine /path/to/stockfish --engines 6
+
+Both run the engine as child processes over UCI (`evallabel/adapters/uci.py`), one search per position, and ask for the
+history the driver holds (`position fen <oldest board> moves ...`). Neither uses Elo, so `--elo-mode` and `--elo-max` are refused
+and games without an Elo header are labelled too.
+
+lc0 profile (fixed in `adapters/lc0.py`): `go nodes 1`, `VerboseMoveStats true`, `PolicyTemperature 1.0`, `Threads 1`.
+The adapter reads the printed `P:` per move and the root `WL` and `D` from the `info string node` line, and matches moves by
+the printed policy index, so castling and Black's mirrored board need no special case. A net with a canonicalising input
+format prints other indices; the adapter notices and stops. `--engines N` starts N processes, because a one-node search is
+all round trip; how many pay off on your GPU is measured with `--max-games`.
+
+Stockfish profile (fixed in `adapters/stockfish.py`): `MultiPV 256`, `UCI_ShowWDL true`, `go depth D`. `--depth` defaults to 1,
+which plays every legal move once and lets Stockfish resolve captures and checks before it evaluates the result. That is
+deliberate: a deeper search would label a position with what happens several moves later, a different objective from the
+game being labelled. Depth 1 always finishes, so every position gets one line per legal move and the cost per position is
+set by the position (a 38-move position takes about 3,000 nodes), with no node budget to choose. Value: the win/draw/loss
+of the best line. Policy: softmax of each move's score in pawns (`cp / 100`, mate = 10 pawns, clamped to +-10) at
+`--temperature` (default 0.5 pawns, provisional). The score is used and not the WDL because Stockfish's WDL saturates at
+1000-0-0 in any clearly won position, which would give a mate and a blunder the same probability. `--engine-threads` and
+`--engine-hash` set Threads and Hash per process; the manifest records the engine's version string, the depth, the
+temperature and every option. A position with no complete block (not expected at a fixed depth) is counted as
+`incomplete_positions` and keeps the one-hot record.
+
+Every search is preceded by `ucinewgame`, so a position's answer does not depend on what the process saw before
+(needed for repeatable labels and for resuming). On Stockfish that costs about 2 ms per position (measured at 1 to
+16 MB Hash).
+An engine that dies or hangs past the timeout is restarted and the position retried once; a second failure leaves that
+position without labels and counts it (`failed_positions`). An engine whose output does not match what the adapter
+relies on (a missing option, a missing move, a wrong index) stops the run with a message.
+`--engine-option NAME=VALUE` passes extra UCI options such as `Backend=cuda-fp16`; the ones the profile fixes are refused.
+At start-up each adapter runs a self-check on a few fixed positions (Black to move, castling, promotion, a position with
+history, and for lc0 the same position twice).
+
+### maia3
+
 Speed: run ONE process (the default). It keeps up to `--inflight` model calls (default 8) in flight, so input
 preparation, label building and game replay run while the GPU works. This needs one change to the maia3 package:
 `maia3/models.py` indexes a GPU tensor with a Python list (`sq_to[:, rank8_indices, :]`), which makes every model call
@@ -62,9 +104,12 @@ Exit codes: 0 done, 3 stopped below `--min-free-gb`, 4 shard folder made under o
 - `evallabel/manifest.py`: run manifest check
 - `evallabel/elo.py`: `--elo-mode game-avg | side | fixed:N`
 - `evallabel/driver.py`: replay, batching, played and best values, shards, resume, disk guard
-- `evallabel/adapters/`: `base.py` (interface), `maia3.py` (official Maia-3 code path)
+- `evallabel/adapters/`: `base.py` (interface), `maia3.py` (official Maia-3 code path), `uci.py` (engine processes and pool),
+  `lc0.py`, `stockfish.py`
+- `tests/fake_uci_engine.py`: fake lc0 for the tests (prints lc0's verbose move statistics, can be told to misbehave)
 - `tests/dummy_adapter.py`: deterministic fake engine for the tests (not on the command line)
 - `tests/lc0_model.py`: independent Python model of lc0 `MoveToNNIndex`, used to cross-check `moves.py`
 
 Add an engine by writing one adapter class with `capabilities()` and `evaluate()` and registering it in
-`evallabel/adapters/__init__.py`.
+`evallabel/adapters/__init__.py`. A UCI engine only needs a profile (command, options, what to send, how to read the
+lines) on top of `UciPool`; see `lc0.py`, about 150 lines.

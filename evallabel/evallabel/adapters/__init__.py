@@ -2,10 +2,18 @@ from __future__ import annotations
 
 from .base import EngineAdapter, Evaluation, Position  # noqa: F401
 
+ADAPTERS = ("maia3", "lc0", "stockfish")
+
 
 def make_adapter(name: str, **options) -> EngineAdapter:
     """Create an adapter by name. Imports are lazy so an adapter's dependencies load only when used."""
     if name == "maia3":
         from .maia3 import Maia3Adapter
         return Maia3Adapter(**options)
-    raise ValueError(f"unknown adapter {name!r}; available: maia3")
+    if name == "lc0":
+        from .lc0 import Lc0Adapter
+        return Lc0Adapter(**options)
+    if name == "stockfish":
+        from .stockfish import StockfishAdapter
+        return StockfishAdapter(**options)
+    raise ValueError(f"unknown adapter {name!r}; available: {', '.join(ADAPTERS)}")
