@@ -67,14 +67,20 @@ lczero::Move poly_move_to_lc0_move(move_t move, board_t* board) {
 PGNGame::PGNGame(pgn_t* pgn) {
   strncpy(this->result, pgn->result, PGN_STRING_SIZE);
   strncpy(this->fen, pgn->fen, PGN_STRING_SIZE);
+  white = pgn->white;
+  black = pgn->black;
+  date = pgn->date;
+  site = pgn->site;
 
   char str[256];
   while (pgn_next_move(pgn, str, 256)) {
-    this->moves.emplace_back(str, pgn->last_read_comment, pgn->last_read_nag);
+    this->moves.emplace_back(str, pgn->last_read_comment, pgn->last_read_nag,
+                             pgn->move_line);
   }
 }
 
-std::vector<lczero::V6TrainingData> PGNGame::getChunks(Options options) const {
+std::vector<lczero::V6TrainingData> PGNGame::getChunks(
+    Options options, GameProblem* problem) const {
   std::vector<lczero::V6TrainingData> chunks;
   lczero::ChessBoard starting_board;
   std::string starting_fen =
@@ -122,7 +128,10 @@ std::vector<lczero::V6TrainingData> PGNGame::getChunks(Options options) const {
     // Extract move from pgn
     int move = move_from_san(pgn_move.move, board);
     if (move == MoveNone || !move_is_legal(move, board)) {
-      std::cout << "illegal move \"" << pgn_move.move << std::endl;
+      if (problem) {
+        *problem = {GameProblem::Kind::kIllegalMove, ply + 1, chunks.size(),
+                    pgn_move.move, pgn_move.line};
+      }
       break;
     }
 
@@ -159,8 +168,10 @@ std::vector<lczero::V6TrainingData> PGNGame::getChunks(Options options) const {
     if (!found) {
       // A move lc0 cannot match would put the policy target on an illegal
       // slot, so stop reading this game here.
-      std::cout << "Move not found: " << pgn_move.move << " "
-                << square_file(move_to(move)) << std::endl;
+      if (problem) {
+        *problem = {GameProblem::Kind::kUnmatchedMove, ply + 1, chunks.size(),
+                    pgn_move.move, pgn_move.line};
+      }
       break;
     }
 

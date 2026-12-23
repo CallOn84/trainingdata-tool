@@ -2,81 +2,490 @@
 #include "pgn.h"
 #include "polyglot_lib.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <exception>
 #include <filesystem>
+#include <functional>
 #include <iostream>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <thread>
+#include <vector>
 
+#include "ConvertReport.h"
 #include "PGNGame.h"
+#include "EvalShards.h"
 #include "TrainingDataWriter.h"
 
 size_t max_files_per_directory = 10000;
-int64_t max_games_to_convert = 10000000;
+// No limit unless -max-games-to-convert is given. It is a cap, never a target.
+int64_t max_games_to_convert = std::numeric_limits<int64_t>::max();
+// How often a progress line is printed. Fixed, not an option.
+constexpr std::chrono::milliseconds kProgressInterval(10000);
+const char *kDefaultErrorLog = "convert_errors.log";
 
 inline bool file_exists(const std::string &name) {
   auto s = std::filesystem::status(name);
   return std::filesystem::is_regular_file(s);
 }
 
-void convert_games(const std::string &pgn_file_name, Options options,
-                   TrainingDataWriter &writer) {
-  int game_id = 0;
-  pgn_t pgn[1];
-  pgn_open(pgn, pgn_file_name.c_str());
-  while (pgn_next_game(pgn) && game_id < max_games_to_convert) {
-    PGNGame game(pgn);
-    writer.WriteGame(game.getChunks(options));
-    game_id++;
-    if (game_id % 1000 == 0) {
-      std::cout << game_id << " games written." << std::endl;
+struct EvalSettings {
+  EvalShards *shards = nullptr;  // null when -eval is not used
+  float alpha = 0.5f;
+};
+
+std::string format_eval_stats(const EvalShards &shards) {
+  const EvalStats stats = shards.stats();
+  std::ostringstream out;
+  out << "Eval labels: " << stats.games_applied << " games applied, "
+      << stats.games_fallback() << " kept the one-hot record (no record "
+      << stats.games_no_record << ", ply count "
+      << stats.games_ply_count_mismatch << ", move hash "
+      << stats.games_hash_mismatch << ", bad index " << stats.games_bad_index
+      << "); invalid groups: policy " << stats.invalid_policy << ", root "
+      << stats.invalid_root << ", played " << stats.invalid_played << ", best "
+      << stats.invalid_best << ".";
+  return out.str();
+}
+
+// One line that says which game was cut short, why, and where to find it.
+// @game_index is the number of the game's output file (and of its record in
+// the eval shards), counting from 0.
+std::string format_problem(size_t game_index, const std::string &pgn_file_name,
+                           const PGNGame &game, const GameProblem &problem) {
+  std::ostringstream out;
+  out << "Game " << game_index << " cut short at ply " << problem.ply << " ("
+      << problem.positions_kept << " positions kept): ";
+  out << (problem.kind == GameProblem::Kind::kIllegalMove
+              ? "illegal move"
+              : "move not matched by lc0")
+      << " \"" << problem.san << "\" [";
+  out << std::filesystem::path(pgn_file_name).filename().string() << " line "
+      << problem.line << "; " << game.white << " v " << game.black << ", "
+      << game.date << ", " << game.site << "]";
+  return out.str();
+}
+
+// A game waiting for a worker, with its position in the input PGN.
+struct GameJob {
+  size_t id = 0;
+  PGNGame game;
+};
+
+// A queue between the thread that reads the PGN and the workers. Push waits
+// while the queue is full, so a slow disk cannot make the reader run far ahead
+// and fill the memory with parsed games.
+class JobQueue {
+ public:
+  explicit JobQueue(size_t capacity) : capacity_(capacity) {}
+
+  // Returns false when the queue was aborted; the job is dropped then.
+  bool Push(GameJob&& job) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    not_full_.wait(lock, [&] { return aborted_ || jobs_.size() < capacity_; });
+    if (aborted_) return false;
+    jobs_.push_back(std::move(job));
+    not_empty_.notify_one();
+    return true;
+  }
+
+  // Returns nothing when the queue was aborted, or closed and is empty.
+  std::optional<GameJob> Pop() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    not_empty_.wait(lock, [&] { return aborted_ || closed_ || !jobs_.empty(); });
+    if (aborted_ || jobs_.empty()) return std::nullopt;
+    std::optional<GameJob> job(std::move(jobs_.front()));
+    jobs_.pop_front();
+    not_full_.notify_one();
+    return job;
+  }
+
+  // No more jobs will be pushed. Workers finish the jobs that are queued.
+  void Close() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    closed_ = true;
+    not_empty_.notify_all();
+  }
+
+  // Drops the queued jobs and wakes everybody up.
+  void Abort() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    aborted_ = true;
+    jobs_.clear();
+    not_empty_.notify_all();
+    not_full_.notify_all();
+  }
+
+ private:
+  const size_t capacity_;
+  std::mutex mutex_;
+  std::condition_variable not_empty_;
+  std::condition_variable not_full_;
+  std::deque<GameJob> jobs_;
+  bool closed_ = false;
+  bool aborted_ = false;
+};
+
+// Converts the games of one PGN. One thread reads the file, @threads workers
+// turn games into chunks, add the -eval labels and write the gzip files. The
+// file of a game is named after the game's position in the input, so the output
+// does not depend on the number of threads or on which worker finishes first.
+// With one thread everything happens on the calling thread.
+//
+// @first_file_index is the number of games read from earlier input files.
+// Returns the number of games read from this file.
+size_t convert_games(const std::string &pgn_file_name, Options options,
+                     TrainingDataWriter &writer, const EvalSettings &eval,
+                     ReportSink &sink, size_t threads, size_t first_file_index) {
+  const auto start_time = std::chrono::steady_clock::now();
+  std::atomic<size_t> finished{0};
+  std::atomic<size_t> without_positions{0};
+  std::atomic<size_t> cut_short{0};
+
+  auto process = [&](const GameJob &job) {
+    GameProblem problem;
+    auto chunks = job.game.getChunks(options, &problem);
+    if (problem.kind != GameProblem::Kind::kNone) {
+      ++cut_short;
+      sink.Problem(format_problem(first_file_index + job.id, pgn_file_name,
+                                  job.game, problem));
+    }
+    if (eval.shards) {
+      eval.shards->Apply(static_cast<uint32_t>(job.id), chunks, eval.alpha);
+    }
+    if (!writer.WriteGame(first_file_index + job.id, chunks)) {
+      ++without_positions;
+    }
+    ++finished;
+  };
+
+  // Prints a progress line every few seconds, until the function ends.
+  ProgressMonitor monitor(
+      sink, pgn_file_name, finished, max_games_to_convert,
+      kProgressInterval,
+      eval.shards ? std::function<std::string()>([&eval] {
+        return format_eval_stats(*eval.shards);
+      })
+                      : nullptr);
+
+  JobQueue queue(threads * 16);
+  std::mutex error_mutex;
+  std::exception_ptr error;
+  std::vector<std::thread> workers;
+  if (threads > 1) {
+    for (size_t i = 0; i < threads; ++i) {
+      workers.emplace_back([&] {
+        while (std::optional<GameJob> job = queue.Pop()) {
+          try {
+            process(*job);
+          } catch (...) {
+            {
+              std::lock_guard<std::mutex> lock(error_mutex);
+              if (!error) error = std::current_exception();
+            }
+            queue.Abort();  // stops the reader and the other workers
+            return;
+          }
+        }
+      });
     }
   }
-  std::cout << "Finished writing " << game_id << " games." << std::endl;
+  auto join_workers = [&] {
+    queue.Close();
+    for (std::thread &worker : workers) worker.join();
+    workers.clear();
+  };
+
+  size_t game_count = 0;
+  pgn_t pgn[1];
+  pgn_open(pgn, pgn_file_name.c_str());
+  try {
+    while (pgn_next_game(pgn) &&
+           static_cast<int64_t>(game_count) < max_games_to_convert) {
+      GameJob job{game_count, PGNGame(pgn)};
+      if (threads > 1) {
+        if (!queue.Push(std::move(job))) break;  // a worker failed
+      } else {
+        process(job);
+      }
+      game_count++;
+    }
+  } catch (...) {
+    queue.Abort();
+    join_workers();
+    pgn_close(pgn);
+    throw;
+  }
+  join_workers();
   pgn_close(pgn);
+  monitor.Stop();
+  if (error) std::rethrow_exception(error);
+
+  const double seconds = std::chrono::duration<double>(
+                             std::chrono::steady_clock::now() - start_time)
+                             .count();
+  std::ostringstream summary;
+  summary << "Finished writing " << game_count << " games";
+  if (seconds > 0.0 && game_count > 0) {
+    summary << " in " << static_cast<int>(seconds + 0.5) << " s ("
+            << static_cast<int>(game_count / seconds) << " games/s, "
+            << threads << (threads == 1 ? " thread" : " threads") << ")";
+  }
+  summary << ".";
+  sink.Line(summary.str());
+  if (without_positions > 0) {
+    sink.Line(std::to_string(without_positions) +
+              " of them had no positions and got no file, so their numbers "
+              "are skipped.");
+  }
+  if (cut_short > 0) {
+    sink.Line("Games cut short by a bad move: " + std::to_string(cut_short) +
+              ". Each one is listed in " + sink.log_path() + ".");
+  } else {
+    sink.Line("No game was cut short.");
+  }
+  if (eval.shards) sink.Line(format_eval_stats(*eval.shards));
+  return game_count;
+}
+
+// Returns the value that follows the option at @idx and moves @idx onto it, or
+// null with a message when the command line ends there.
+const char *option_value(int argc, char *argv[], int &idx) {
+  if (idx + 1 >= argc) {
+    std::cerr << argv[idx] << " needs a value." << std::endl;
+    return nullptr;
+  }
+  return argv[++idx];
+}
+
+// Reads a whole number from @min to @max. Returns false for anything else,
+// including signs, spaces and numbers too big to represent.
+bool parse_whole_number(const char *text, unsigned long long min,
+                        unsigned long long max, unsigned long long *out) {
+  if (!std::isdigit(static_cast<unsigned char>(text[0]))) return false;
+  char *end = nullptr;
+  const unsigned long long value = std::strtoull(text, &end, 10);
+  if (*end != '\0' || value < min || value > max) return false;
+  *out = value;
+  return true;
+}
+
+bool is_help_option(const char *arg) {
+  return 0 == std::strcmp("-h", arg) || 0 == std::strcmp("-help", arg) ||
+         0 == std::strcmp("--help", arg);
+}
+
+void print_usage(std::ostream &out) {
+  out << "Usage: trainingdata-tool [options] games.pgn [more.pgn ...]\n"
+         "\n"
+         "Converts PGN games to lc0 V6 training data, one gzip file per game in\n"
+         "supervised-<n>/ in the current directory.\n"
+         "\n"
+         "Options:\n"
+         "  -eval <folder>           Merge engine labels from the eval_*.bin shards in\n"
+         "                           this folder. Needs exactly one input PGN, the one\n"
+         "                           the shards were made from.\n"
+         "  -eval-alpha <0 to 1>     Weight of the played move in the policy target\n"
+         "                           with -eval (default 0.5).\n"
+         "  -threads <1 to 256>      Worker threads (default: all hardware threads).\n"
+         "  -error-log <file>        Where to list games cut short by a bad move\n"
+         "                           (default convert_errors.log).\n"
+         "  -files-per-dir <number>  Games per output directory (default 10000).\n"
+         "  -v                       Verbose mode; runs on one thread.\n"
+         "  -h, -help, --help        Show this text.\n"
+         "\n"
+         "Legacy options, kept from the original tool and not needed for normal\n"
+         "use:\n"
+         "  -lichess-mode            Take the value target from Stockfish evaluations\n"
+         "                           in Lichess PGN comments. Cannot be combined with\n"
+         "                           -eval.\n"
+         "  -max-games-to-convert <number>\n"
+         "                           Stop after this many games from each input PGN.\n";
 }
 
 int main(int argc, char *argv[]) {
   lczero::InitializeMagicBitboards();
   polyglot_init();
   Options options;
-  for (size_t idx = 0; idx < argc; ++idx) {
-    for (const char *removed :
-         {"-deduplication-mode", "-dedup-uniq-buffersize", "-dedup-q-ratio",
-          "-chunks-per-file"}) {
-      if (0 == std::strcmp(removed, argv[idx])) {
-        std::cerr << removed
-                  << " was removed: every game is now written to its own file."
-                  << std::endl;
-        return 1;
-      }
+  EvalSettings eval;
+  std::string eval_path;
+  std::string error_log_path = kDefaultErrorLog;
+  bool alpha_given = false;
+  size_t threads = std::max(1u, std::thread::hardware_concurrency());
+  for (int idx = 1; idx < argc; ++idx) {
+    if (is_help_option(argv[idx])) {
+      print_usage(std::cout);
+      return 0;
     }
-    if (0 == static_cast<std::string>("-v").compare(argv[idx])) {
+  }
+  std::vector<std::string> inputs;
+  for (int idx = 1; idx < argc; ++idx) {
+    const char *arg = argv[idx];
+    unsigned long long number = 0;
+    if (0 == std::strcmp("-v", arg)) {
       std::cout << "Verbose mode ON" << std::endl;
       options.verbose = true;
-    } else if (0 ==
-               static_cast<std::string>("-lichess-mode").compare(argv[idx])) {
+    } else if (0 == std::strcmp("-lichess-mode", arg)) {
       std::cout << "Lichess mode ON" << std::endl;
+      std::cout << "Note: -lichess-mode is a legacy option, kept from the "
+                   "original tool."
+                << std::endl;
       options.lichess_mode = true;
-    } else if (0 ==
-               static_cast<std::string>("-files-per-dir").compare(argv[idx])) {
-      max_files_per_directory = std::atoi(argv[idx + 1]);
+    } else if (0 == std::strcmp("-files-per-dir", arg)) {
+      const char *value = option_value(argc, argv, idx);
+      if (!value) return 1;
+      if (!parse_whole_number(value, 1, UINT32_MAX, &number)) {
+        std::cerr << "-files-per-dir must be a whole number of at least 1, got '"
+                  << value << "'." << std::endl;
+        return 1;
+      }
+      max_files_per_directory = static_cast<size_t>(number);
       std::cout << "Max files per directory set to: " << max_files_per_directory
                 << std::endl;
-    } else if (0 == static_cast<std::string>("-max-games-to-convert")
-                        .compare(argv[idx])) {
-      max_games_to_convert = std::atoi(argv[idx + 1]);
+    } else if (0 == std::strcmp("-max-games-to-convert", arg)) {
+      const char *value = option_value(argc, argv, idx);
+      if (!value) return 1;
+      if (!parse_whole_number(value, 1, INT64_MAX, &number)) {
+        std::cerr << "-max-games-to-convert must be a whole number of at least "
+                     "1, got '"
+                  << value << "'." << std::endl;
+        return 1;
+      }
+      max_games_to_convert = static_cast<int64_t>(number);
       std::cout << "Max games to convert set to: " << max_games_to_convert
                 << std::endl;
+      std::cout << "Note: -max-games-to-convert is a legacy option; the tool "
+                   "normally converts every game."
+                << std::endl;
+    } else if (0 == std::strcmp("-error-log", arg)) {
+      const char *value = option_value(argc, argv, idx);
+      if (!value) return 1;
+      error_log_path = value;
+    } else if (0 == std::strcmp("-threads", arg)) {
+      const char *value = option_value(argc, argv, idx);
+      if (!value) return 1;
+      if (!parse_whole_number(value, 1, 256, &number)) {
+        std::cerr << "-threads must be a whole number from 1 to 256, got '"
+                  << value << "'." << std::endl;
+        return 1;
+      }
+      threads = static_cast<size_t>(number);
+    } else if (0 == std::strcmp("-eval", arg)) {
+      const char *value = option_value(argc, argv, idx);
+      if (!value) return 1;
+      eval_path = value;
+    } else if (0 == std::strcmp("-eval-alpha", arg)) {
+      const char *value = option_value(argc, argv, idx);
+      if (!value) return 1;
+      char *end = nullptr;
+      eval.alpha = std::strtof(value, &end);
+      if (end == value || *end != '\0' || !(eval.alpha >= 0.0f) ||
+          !(eval.alpha <= 1.0f)) {
+        std::cerr << "-eval-alpha must be a number from 0 to 1, got '" << value
+                  << "'." << std::endl;
+        return 1;
+      }
+      alpha_given = true;
+    } else if (arg[0] == '-' && arg[1] != '\0') {
+      std::cerr << "Unknown option '" << arg
+                << "'. Run with -h to list the options." << std::endl;
+      return 1;
+    } else {
+      inputs.push_back(arg);
+    }
+  }
+  if (inputs.empty()) {
+    print_usage(std::cerr);
+    return 1;
+  }
+  for (const std::string &input : inputs) {
+    if (!file_exists(input)) {
+      std::cerr << "Input file not found: " << input << std::endl;
+      return 1;
     }
   }
 
-  // One writer for every input file, so file numbers keep counting up instead of
-  // restarting at game_000000.gz for each PGN.
-  TrainingDataWriter writer(max_files_per_directory);
-  for (size_t idx = 1; idx < argc; ++idx) {
-    if (!file_exists(argv[idx])) continue;
-    if (options.verbose) {
-      std::cout << "Opening \'" << argv[idx] << "\'" << std::endl;
+  std::unique_ptr<EvalShards> owned_shards;
+  if (!eval_path.empty()) {
+    if (options.lichess_mode) {
+      std::cerr << "-eval cannot be combined with -lichess-mode: both set the "
+                   "value targets."
+                << std::endl;
+      return 1;
     }
-    convert_games(argv[idx], options, writer);
+    if (inputs.size() != 1) {
+      std::cerr << "-eval needs exactly one input PGN, the file the labels "
+                   "were made from, but "
+                << inputs.size() << " were given." << std::endl;
+      return 1;
+    }
+    if (std::filesystem::is_regular_file(eval_path)) {
+      std::cerr << "-eval takes the folder of finished eval_*.bin shards for "
+                   "now. Running a model from a file is not available yet."
+                << std::endl;
+      return 1;
+    }
+    try {
+      owned_shards = std::make_unique<EvalShards>(eval_path);
+    } catch (const std::exception &e) {
+      std::cerr << e.what() << std::endl;
+      return 1;
+    }
+    eval.shards = owned_shards.get();
+    std::cout << "Eval labels: " << owned_shards->shard_count() << " shards in '"
+              << eval_path << "', alpha " << eval.alpha << std::endl;
+  } else if (alpha_given) {
+    std::cerr << "-eval-alpha needs -eval." << std::endl;
+    return 1;
   }
+
+  if (options.verbose && threads > 1) {
+    std::cout << "Verbose mode prints every move, so it runs on one thread."
+              << std::endl;
+    threads = 1;
+  }
+  std::cout << "Threads: " << threads << std::endl;
+
+  // One writer for every input file, and file numbers keep counting up instead
+  // of restarting at game_000000.gz for each PGN.
+  TrainingDataWriter writer(max_files_per_directory);
+  std::unique_ptr<ReportSink> sink;
+  try {
+    sink = std::make_unique<ReportSink>(error_log_path);
+  } catch (const std::exception &e) {
+    std::cerr << e.what() << std::endl;
+    return 1;
+  }
+  std::cout << "Games cut short by a bad move are listed here and in '"
+            << error_log_path << "'." << std::endl;
+  size_t games_before = 0;
+  try {
+    for (const std::string &input : inputs) {
+      if (options.verbose) {
+        std::cout << "Opening \'" << input << "\'" << std::endl;
+      }
+      games_before += convert_games(input, options, writer, eval, *sink,
+                                    threads, games_before);
+    }
+  } catch (const std::exception &e) {
+    std::cerr << e.what() << std::endl;
+    return 1;
+  }
+  if (eval.shards && eval.shards->stats().games_applied == 0) {
+    std::cerr << "No game got eval labels. Were the shards made from this PGN?"
+              << std::endl;
+    return 2;
+  }
+  return 0;
 }

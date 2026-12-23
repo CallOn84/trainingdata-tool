@@ -1,6 +1,11 @@
 cmake_minimum_required (VERSION 3.12)
 project(trainingdata-tool C CXX)
 
+# Build optimized unless the caller picks a build type.
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 file(GLOB_RECURSE sources src/*.cpp src/*.h)
 
 # Path to an lc0 0.33 source tree (the lc0 submodule once it is moved to 0.33).
@@ -50,8 +55,6 @@ set_target_properties(lc0_core PROPERTIES
 AUX_SOURCE_DIRECTORY(polyglot/src polyglot)
 AUX_SOURCE_DIRECTORY(zlib zlib)
 
-find_package(Boost 1.65.0)
-
 add_executable(trainingdata-tool ${sources} ${polyglot} ${zlib})
 
 # polyglot/src comes before the lc0 include path so that "pgn.h" resolves to
@@ -59,12 +62,19 @@ add_executable(trainingdata-tool ${sources} ${polyglot} ${zlib})
 target_include_directories(trainingdata-tool PRIVATE
     "polyglot/src"
     "zlib"
-    ${Boost_INCLUDE_DIRS}
 )
 target_link_libraries(trainingdata-tool PRIVATE lc0_core)
 if (UNIX)
     target_link_libraries(trainingdata-tool PRIVATE -lpthread -lstdc++fs)
+    # zlib's C files need this to find read, write and close.
+    target_compile_definitions(trainingdata-tool PRIVATE HAVE_UNISTD_H)
 endif(UNIX)
+if (MSVC)
+    # polyglot's bundled getopt.h binds string literals to char*, which C++20
+    # conformance mode rejects. The old C library calls only warn.
+    target_compile_options(trainingdata-tool PRIVATE /Zc:strictStrings-)
+    target_compile_definitions(trainingdata-tool PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 
 set_target_properties(trainingdata-tool PROPERTIES
     CXX_STANDARD 20

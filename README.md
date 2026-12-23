@@ -10,35 +10,58 @@ git submodule sync --recursive
 git submodule update --recursive --init
 ```
 
-In order to build CMake and Boost libraries are required. To install on Ubuntu, run the following command:
+Building needs CMake (3.12 or newer), Python 3 (lc0's protobuf files are generated with it) and a C++20 compiler. On Ubuntu:
 
 ```
-sudo apt-get update && sudo apt-get install -y cmake libboost-all-dev
+sudo apt-get update && sudo apt-get install -y cmake python3 g++
 ```
 
-After submodules are cloned and all dependencies are installed build the project by running:
+After the submodules are cloned, build the project (Release unless you pass `-DCMAKE_BUILD_TYPE`):
 
 ```
-cmake .
+cmake -S . -B build
+cmake --build build -j
 ```
 
-followed by:
+The tool is `build/trainingdata-tool`. On Windows with Visual Studio 2022:
 
 ```
-cmake --build .
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
 ```
+
+The tool is `build\Release\trainingdata-tool.exe`.
 
 ## Usage
-Pass the PGN input file and it will output training data in the same way lc0 selfplay does. Example:
+Pass the PGN input file and the tool writes V6 training data, the format lc0 selfplay produces. Every game goes to its own gzip file, `supervised-<n>/game_<id>.gz`, because the lczero-training rescorer expects one game per file. `<id>` is the position of the game in the input, counting from 0 and continuing across input files; a game that yields no positions gets no file, so its number is skipped. Example:
 ```
 trainingdata-tool 2008_SCT_LadiesOpen.pgn
 ```
 
-There are 4 options suported so far:
- - `-v`: Verbose mode
- - `-lichess-mode`: Lichess mode. Will extract SF evaluation score from Lichess commented games. Non-commented games will be filtered out.
- - `-files-per-dir <integer number>`: Max games to store in a single directory, when that number is reached a new directory is created to store the new games to avoid stressing the file system too much.
- - `-max-files-to-convert <integer number>`: Stop after this many files have been written.
+Without an engine, each position gets a one-hot policy on the move that was played. The value targets (`root_q`, `best_q`, `played_q` and their `_d` fields) are 0, except in lichess mode.
+
+Options:
+ - `-eval <folder>`: Merge engine labels from the `eval_*.bin` shards in this folder (see "Eval labels" below). Cannot be combined with `-lichess-mode`, and needs exactly one input PGN, the one the shards were made from. For now the folder must hold finished shards; running a model from a file is not built yet.
+ - `-eval-alpha <number from 0 to 1>`: Weight of the move that was played in the policy target, default 0.5. The policy is `alpha * one-hot(played move) + (1 - alpha) * eval distribution`. With 1 the policy stays one-hot.
+ - `-threads <integer number>`: Number of worker threads, from 1 to 256. Default: the number of hardware threads. One thread reads the PGN and the workers build the chunks, add the eval labels and write the files, so the output is identical whatever the number. Verbose mode always runs on one thread.
+ - `-error-log <file>`: Where to list the games that were cut short by a bad move. Default `convert_errors.log` in the current directory. The file is emptied at the start of every run.
+ - `-files-per-dir <integer number>`: Max games to store in a single directory. When that number is reached a new directory is created, to avoid stressing the file system. Default 10000.
+ - `-v`: Verbose mode.
+ - `-h`, `-help`, `--help`: Print the options and exit.
+
+Legacy options, kept from the original tool and not needed for normal use (the tool prints a note when you use one):
+ - `-lichess-mode`: Extract the Stockfish evaluation from Lichess commented games and use it as the value target. Games without comments are filtered out.
+ - `-max-games-to-convert <integer number>`: Stop after this many games from each input PGN. By default there is no limit.
+
+While it runs, the tool prints a progress line every 10 seconds, for example `366000 / 1430294 games (25.6%), 550 games/s, ~32 min left`. The speed is the average of the last minute. A second thread counts the games in the PGN (the lines that start with `[Event `) to give the percentage and the time left, so the line shows only the count and the speed until that is done. The count is only for display and never limits how many games are read.
+
+A game that contains an illegal move, or a move lc0 cannot match, is cut short: the positions before the bad move are kept and the rest of the game is dropped. Every such game prints one line and the same line is added to the error log, for example:
+```
+Game 1204 cut short at ply 31 (30 positions kept): illegal move "Qxe5" [kept.pgn line 40117; White v Black, 2023.04.02, https://lichess.org/abc]
+```
+The game number is the number of its output file (and of its record in the eval shards), counting from 0. With several threads the lines can come out of order. At the end the tool prints how many games were cut short.
+
+The tool exits with an error for an option it does not know, for a missing input file, and when no input file is given.
 
  Example:
  ```
@@ -48,3 +71,16 @@ Max files per directory set to: 500
 Verbose mode ON
 Lichess mode ON
  ```
+
+## Eval labels
+A separate labelling stage runs an engine over the PGN and writes shard files (`eval_<first game>.bin`, each holding the labels of up to 10000 games). With `-eval` the tool reads them and fills in fields that a PGN cannot give:
+
+| V6 field | Filled from |
+| --- | --- |
+| `probabilities` | the engine's probability for each legal move, blended with the played move by `-eval-alpha` |
+| `best_idx` | the engine's most probable move |
+| `root_q`, `root_d` | win minus loss, and draw, of the position |
+| `played_q`, `played_d` | the same for the position after the played move |
+| `best_q`, `best_d` | the same for the position after the engine's best move. When the shards have no such value they are set equal to `root_q` and `root_d`, as the tool does without an engine. |
+
+All values are from the point of view of the side to move. Games are matched to the shards by their position in the PGN, counting from the first game of the file, and the tool checks the number of plies and a hash of the played moves, and that the labels cover exactly the legal moves. A game that fails a check, or has no record in the shards (the labelling stage skips games without Elo tags, for example), keeps the one-hot record, and the counts are printed every 10000 games and at the end. The tool exits with code 2 if no game got labels at all. A single position whose win/draw/loss values or probabilities do not add up to one keeps the one-hot or zero values for that group only.
