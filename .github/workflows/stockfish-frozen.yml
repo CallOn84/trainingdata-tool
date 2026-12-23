@@ -105,11 +105,11 @@ jobs:
       # Keep line endings as they are, so the patch applies on Windows too.
       - run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: tool
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
@@ -132,6 +132,11 @@ jobs:
         with:
           msystem: MINGW64
           install: mingw-w64-x86_64-gcc make git
+          # MINGW64 is deprecated but it links the system's msvcrt, so the executable runs on every Windows version.
+          # UCRT64 would need Windows 10 or newer. If MSYS2 removes MINGW64, the weekly run fails and says so.
+          suppress-deprecation-warnings: msystem-mingw64
+          # The two Windows jobs would otherwise both try to save the same package cache.
+          cache: false
 
       # The first build step downloads the network that the Makefile names (about 100 MB).
       - name: Build (Linux)
@@ -170,7 +175,7 @@ jobs:
           fi
           ls -l dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: stockfish-frozen-${{ env.TAG }}-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/*
@@ -188,11 +193,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: tool
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           pattern: stockfish-frozen-*
           merge-multiple: true
