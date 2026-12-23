@@ -10,8 +10,7 @@ from .driver import Config, run
 from .elo import parse_mode
 
 
-def main(argv=None, adapter=None) -> int:
-    """`adapter` lets a test pass an engine object in; the command line only knows the names in make_adapter."""
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="evallabel")
     sub = ap.add_subparsers(dest="cmd", required=True)
     lab = sub.add_parser("label", help="label a PGN with an engine adapter and write eval shards")
@@ -67,17 +66,35 @@ def main(argv=None, adapter=None) -> int:
                           "(what lc0 training reads; about 1.4x faster). exact: one extra model call per position "
                           "where the model's top move differs from the played move")
     lab.add_argument("--no-best-eval", action="store_true", help=argparse.SUPPRESS)  # old name for --best-value root
-    args = ap.parse_args(argv)
+    return ap
 
-    uses_elo = args.adapter == "maia3"
-    if not uses_elo:
-        # lc0 and Stockfish take no rating; fixed:0 also keeps games with a missing Elo from being skipped
+
+def parse_engine_options(ap: argparse.ArgumentParser, items) -> dict:
+    """NAME=VALUE strings from --engine-option as a dict; a malformed item is a command line error."""
+    options = {}
+    for item in items:
+        name, sep, value = item.partition("=")
+        if not sep or not name:
+            ap.error(f"--engine-option expects NAME=VALUE, got {item!r}")
+        options[name] = value
+    return options
+
+
+def resolve_elo_mode(ap: argparse.ArgumentParser, args) -> None:
+    """Set args.elo_mode: the user's choice for maia3 (default game-avg), fixed:0 for engines that take no rating."""
+    if args.adapter != "maia3":
+        # fixed:0 also keeps games with a missing Elo from being skipped
         if args.elo_mode is not None or args.elo_max is not None:
             ap.error("--elo-mode and --elo-max apply to the maia3 adapter only")
         args.elo_mode = "fixed:0"
     elif args.elo_mode is None:
         args.elo_mode = "game-avg"
     parse_mode(args.elo_mode)  # fail early on a bad value
+
+
+def check_arguments(ap: argparse.ArgumentParser, args) -> dict:
+    """Reject bad or inconsistent options (a command line error), fill in the Elo mode, and return the parsed --engine-option dict."""
+    resolve_elo_mode(ap, args)
     if args.engines < 1:
         ap.error("--engines must be at least 1")
     if args.adapter in ("lc0", "lc0-bindings") and not args.weights:
@@ -86,12 +103,7 @@ def main(argv=None, adapter=None) -> int:
         ap.error("--depth must be at least 1")
     if args.temperature <= 0:
         ap.error("--temperature must be positive")
-    engine_options = {}
-    for item in args.engine_option:
-        name, sep, value = item.partition("=")
-        if not sep or not name:
-            ap.error(f"--engine-option expects NAME=VALUE, got {item!r}")
-        engine_options[name] = value
+    engine_options = parse_engine_options(ap, args.engine_option)
     if engine_options and args.adapter not in ("lc0", "stockfish"):
         ap.error("--engine-option applies to the lc0 and stockfish adapters only")
     if not 0 <= args.worker < args.workers:
@@ -101,22 +113,34 @@ def main(argv=None, adapter=None) -> int:
     if args.workers > 1 and args.adapter == "maia3":
         print("note: --workers > 1 puts several copies of the model on one GPU, which costs about 26% of throughput "
               "against one process (measured 2026-12-22). One process with --inflight 8 is faster.", file=sys.stderr)
-    options = {}
-    if adapter is None and args.adapter == "maia3":
-        options = dict(model=args.model, device=args.device, checkpoint=args.checkpoint,
-                       cache_dir=args.cache_dir, local_files_only=args.local_files_only,
-                       use_amp=not args.no_amp, precision=args.precision,
-                       compile_model=args.compile, fast_tokens=not args.slow_tokens,
-                       graph=not args.no_graph, graph_batch=args.batch_size)
-    if adapter is None and args.adapter == "lc0":
-        options = dict(weights=args.weights, engine=args.engine or "lc0", engines=args.engines, extra_options=engine_options)
-    if adapter is None and args.adapter == "lc0-bindings":
-        options = dict(weights=args.weights, backend=args.backend)
-    if adapter is None and args.adapter == "stockfish":
-        options = dict(depth=args.depth, temperature=args.temperature, engine=args.engine or "stockfish", engines=args.engines,
-                       extra_options=engine_options)
+    return engine_options
+
+
+def adapter_options(args, engine_options: dict) -> dict:
+    """The keyword arguments make_adapter needs for the chosen adapter."""
+    if args.adapter == "maia3":
+        return dict(model=args.model, device=args.device, checkpoint=args.checkpoint,
+                    cache_dir=args.cache_dir, local_files_only=args.local_files_only,
+                    use_amp=not args.no_amp, precision=args.precision,
+                    compile_model=args.compile, fast_tokens=not args.slow_tokens,
+                    graph=not args.no_graph, graph_batch=args.batch_size)
+    if args.adapter == "lc0":
+        return dict(weights=args.weights, engine=args.engine or "lc0", engines=args.engines, extra_options=engine_options)
+    if args.adapter == "lc0-bindings":
+        return dict(weights=args.weights, backend=args.backend)
+    if args.adapter == "stockfish":
+        return dict(depth=args.depth, temperature=args.temperature, engine=args.engine or "stockfish", engines=args.engines,
+                    extra_options=engine_options)
+    raise ValueError(f"unknown adapter {args.adapter!r}")
+
+
+def main(argv=None, adapter=None) -> int:
+    """`adapter` lets a test pass an engine object in; the command line only knows the names in make_adapter."""
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    engine_options = check_arguments(ap, args)
     if adapter is None:
-        adapter = make_adapter(args.adapter, **options)
+        adapter = make_adapter(args.adapter, **adapter_options(args, engine_options))
     cfg = Config(pgn=args.pgn, out=args.out, shard_games=args.shard_games, chunk_games=args.chunk_games,
                  batch_size=args.batch_size, elo_mode=args.elo_mode, elo_max=args.elo_max,
                  min_free_gb=args.min_free_gb, max_games=args.max_games, best_eval=(args.best_value == "exact" and not args.no_best_eval),
