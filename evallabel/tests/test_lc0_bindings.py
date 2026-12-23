@@ -15,7 +15,7 @@ from evallabel.driver import Config, run
 from evallabel.shards import read_shard, valid_wdl
 from tests.fake_lczero import FakeBackends, logits_for
 from tests.test_driver import make_pgn
-from tests.test_uci_adapters import random_positions
+from tests.positions import random_positions
 
 
 @pytest.fixture

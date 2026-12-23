@@ -17,18 +17,18 @@ def build_parser() -> argparse.ArgumentParser:
     lab.add_argument("--pgn", required=True)
     lab.add_argument("--out", required=True, help="folder for eval_<first game>.bin shards and manifest.json")
     lab.add_argument("--adapter", default="maia3", choices=list(ADAPTERS))
-    lab.add_argument("--engine", default=None, help="lc0 and stockfish: the engine executable (default: lc0 or stockfish from PATH; "
-                                                    "stockfish must be the frozen-tables build, see evallabel/stockfish/README.md)")
-    lab.add_argument("--weights", default=None, help="lc0 and lc0-bindings: network file (your own weights or a Maia-1 net)")
+    lab.add_argument("--engine", default=None, help="stockfish only: the engine executable (default: stockfish from PATH; "
+                                                    "it must be the frozen-tables build, see evallabel/stockfish/README.md)")
+    lab.add_argument("--weights", default=None, help="lc0-bindings only: network file (your own weights or a Maia-1 net)")
     lab.add_argument("--backend", default="cuda-fp16", help="lc0-bindings only: lc0 backend (default cuda-fp16; cuda is float32)")
     lab.add_argument("--depth", type=int, default=1,
                      help="stockfish only: search depth (default 1: every legal move played once plus capture resolution, no deeper search)")
     lab.add_argument("--temperature", type=float, default=0.5,
                      help="stockfish only: softmax temperature in pawns that turns per-move scores into probabilities (default 0.5, provisional)")
     lab.add_argument("--engines", type=int, default=1,
-                     help="lc0 and stockfish: engine processes in this labelling process (one search thread each). For stockfish use 1 or 2 here and add --workers instead: one Python process cannot keep more than about 2 engines busy")
+                     help="stockfish only: engine processes in this labelling process (one search thread each). Use 1 or 2 here and add --workers instead: one Python process cannot keep more than about 2 engines busy")
     lab.add_argument("--engine-option", action="append", default=[], metavar="NAME=VALUE",
-                     help="lc0 and stockfish: an extra UCI option, e.g. Backend=cuda-fp16 (options fixed by the adapter cannot be set)")
+                     help="stockfish only: an extra UCI option, e.g. SyzygyPath=/tb (options fixed by the adapter cannot be set)")
     lab.add_argument("--model", default="maia3-79m", help="maia3 only: model alias")
     lab.add_argument("--checkpoint", default=None, help="maia3 only: local .pt file")
     lab.add_argument("--device", default=None, help="maia3 only: cuda or cpu (default: cuda if available)")
@@ -97,15 +97,15 @@ def check_arguments(ap: argparse.ArgumentParser, args) -> dict:
     resolve_elo_mode(ap, args)
     if args.engines < 1:
         ap.error("--engines must be at least 1")
-    if args.adapter in ("lc0", "lc0-bindings") and not args.weights:
+    if args.adapter == "lc0-bindings" and not args.weights:
         ap.error(f"--weights is required with --adapter {args.adapter}")
     if args.depth < 1:
         ap.error("--depth must be at least 1")
     if args.temperature <= 0:
         ap.error("--temperature must be positive")
     engine_options = parse_engine_options(ap, args.engine_option)
-    if engine_options and args.adapter not in ("lc0", "stockfish"):
-        ap.error("--engine-option applies to the lc0 and stockfish adapters only")
+    if engine_options and args.adapter != "stockfish":
+        ap.error("--engine-option applies to the stockfish adapter only")
     if not 0 <= args.worker < args.workers:
         ap.error("--worker must be between 0 and --workers - 1")
     if args.inflight < 1:
@@ -124,8 +124,6 @@ def adapter_options(args, engine_options: dict) -> dict:
                     use_amp=not args.no_amp, precision=args.precision,
                     compile_model=args.compile, fast_tokens=not args.slow_tokens,
                     graph=not args.no_graph, graph_batch=args.batch_size)
-    if args.adapter == "lc0":
-        return dict(weights=args.weights, engine=args.engine or "lc0", engines=args.engines, extra_options=engine_options)
     if args.adapter == "lc0-bindings":
         return dict(weights=args.weights, backend=args.backend)
     if args.adapter == "stockfish":

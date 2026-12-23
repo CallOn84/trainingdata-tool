@@ -18,7 +18,7 @@ from evallabel.adapters.uci import EngineOutputError
 from evallabel.driver import Config, run
 from evallabel.shards import read_shard, valid_wdl
 from tests.test_driver import make_pgn
-from tests.test_uci_adapters import random_positions
+from tests.positions import random_positions
 
 FROZEN = os.environ.get("EVALLABEL_FROZEN_STOCKFISH")
 STOCK = os.environ.get("EVALLABEL_STOCK_STOCKFISH") or shutil.which("stockfish") or (

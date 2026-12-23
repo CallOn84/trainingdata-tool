@@ -9,41 +9,16 @@ Writes shard files (`eval_<first game, 9 digits>.bin`, plus `manifest.json`) hol
     python -m evallabel.cli label --pgn kept_10pct.pgn --out labels --adapter maia3 --model maia3-79m \
         --elo-mode game-avg --max-games 2000        # pilot
 
-### lc0
-
-    # an lc0 net: your own weights or a Maia-1 net (one node per position, the network's own policy and value)
-    python -m evallabel.cli label --pgn kept.pgn --out labels_lc0 --adapter lc0 --weights maia-1900.pb.gz --engine /path/to/lc0 --engines 4
-
-lc0 runs as child processes over UCI (`evallabel/adapters/uci.py`), one search per position, and is given the history the
-driver holds (`position fen <oldest board> moves ...`). It uses no Elo, so `--elo-mode` and `--elo-max` are refused and games
-without an Elo header are labelled too. An `lc0.config` next to the executable is read by lc0 as usual (backend, backend
-options, tablebase paths); tablebases do not change the labels at one node and do not speed the run up.
-
-lc0 profile (fixed in `adapters/lc0.py`): `go nodes 1`, `VerboseMoveStats true`, `PolicyTemperature 1.0`, `Threads 1`.
-The adapter reads the printed `P:` per move and the root `WL` and `D` from the `info string node` line, and matches moves by
-the printed policy index, so castling and Black's mirrored board need no special case. A net with a canonicalising input
-format prints other indices; the adapter notices and stops. `--engines N` starts N processes, because a one-node search is
-all round trip; how many pay off on your GPU is measured with `--max-games`.
-
-Every search is preceded by `ucinewgame`, so a position's answer does not depend on what the process saw before
-(needed for repeatable labels and for resuming). Skipping it was measured on 3,468 positions from 40 games with one
-process: 911 of them got different labels (policy up to 0.69 apart, a different top move in 6), and the run was only
-about 20% faster (222 against 179 positions per second). The reset stays.
-An engine that dies or hangs past the timeout is restarted and the position retried once; a second failure leaves that
-position without labels and counts it (`failed_positions`). An engine whose output does not match what the adapter
-relies on (a missing option, a missing move, a wrong index) stops the run with a message.
-`--engine-option NAME=VALUE` passes extra UCI options such as `Backend=cuda-fp16`; the ones the profile fixes are refused.
-At start-up the adapter runs a self-check on a few fixed positions (Black to move, castling, promotion, a position with
-history, and the same position twice).
-
 ### lc0-bindings
 
     python -m evallabel.cli label --pgn kept.pgn --out labels_lc0 --adapter lc0-bindings --weights net.pb.gz
     # faster: several processes, each labelling every Nth shard (same command with --workers 4 --worker 0 to 3)
 
-The same labels as `lc0` (one node, the net's own policy and value) through lc0's Python bindings, which hand the GPU 256
-positions per call instead of one UCI round trip each. On an RTX 3070 and a 128x10 attention net the network alone runs
-at about 23,900 positions per second in float16 (12,100 in float32), against at most 407 for `lc0` over UCI with 8 processes.
+Labels from an lc0 net (your own weights or a Maia-1 net): one node per position, the net's own policy and value, through
+lc0's Python bindings, which hand the GPU 256 positions per call. The first lc0 adapter ran the lc0 executable over UCI, one
+round trip per position; it reached at most 407 positions per second with 8 processes and was removed. On an RTX 3070 and a
+128x10 attention net the network alone now runs at about 23,900 positions per second in float16 (12,100 in float32).
+lc0 uses no Elo, so `--elo-mode` and `--elo-max` are refused and games without an Elo header are labelled too.
 The whole pipeline (game replay, labels, shards) on 259,865 Elite positions: 1 process 5,116 positions per second, 3 processes
 about 13,000, 4 about 15,300, 6 about 17,300 (19 hours for 1.19 billion); the rest of the time is Python in the driver, so
 `--workers 4` to `6` pays off. Shards are byte-identical for 1 and 3 processes. Float16 against float32 and against lc0 over
@@ -53,8 +28,7 @@ The bindings are not in lc0's releases: build lc0 with `meson setup build -Dpyth
 `PYTHONPATH` (and the CUDA libraries on `LD_LIBRARY_PATH`).
 `--backend` picks the lc0 backend (default `cuda-fp16`; `cuda` is float32). The backend options are fixed
 (`policy_head=vanilla,value_head=winner,max_batch=256`). Policy is the softmax over the legal moves' logits at temperature 1;
-value is the net's raw `q` and `d`. lc0 over UCI prints a root value it has adjusted a little (rms 0.0017 apart), so the two
-adapters' value labels differ by about that much. Float16 results depend slightly on the batch size, so every network call has
+value is the net's raw `q` and `d`. The removed UCI adapter read a root value that lc0 had adjusted a little (rms 0.0017 apart), so value labels from it differ by about that much. Float16 results depend slightly on the batch size, so every network call has
 exactly 256 positions (a short batch is padded and the padding dropped): labels do not depend on `--batch-size` or
 `--chunk-games`, and a resumed run matches. There is no `ucinewgame` question, because the bindings keep no state between
 calls. Tablebases are not used. The manifest records the weights' SHA-256, the backend, the options and the batch size.
@@ -148,14 +122,14 @@ Exit codes: 0 done, 3 stopped below `--min-free-gb`, 4 shard folder made under o
 - `evallabel/elo.py`: `--elo-mode game-avg | side | fixed:N`
 - `evallabel/driver.py`: replay, batching, played and best values, shards, resume, disk guard
 - `evallabel/adapters/`: `base.py` (interface), `maia3.py` (official Maia-3 code path), `uci.py` (engine processes and pool),
-  `lc0.py`, `lc0_bindings.py`, `stockfish.py`, `selfcheck.py` (the fixed positions the adapters check at start-up)
+  `lc0_bindings.py`, `stockfish.py`, `selfcheck.py` (the fixed positions the adapters check at start-up)
 - `stockfish/`: `sf-nolearn.patch` and the download, check and build steps for the frozen-tables Stockfish (the GitHub
   workflow that publishes the builds is `.github/workflows/stockfish-frozen.yml` at the repository root)
-- `tests/fake_uci_engine.py`: fake lc0 for the tests (prints lc0's verbose move statistics, can be told to misbehave)
+- `tests/fake_uci_engine.py`: fake UCI engine for the pool tests (can be told to crash or hang)
 - `tests/fake_lczero.py`: fake `lczero.backends` for the bindings adapter's tests
 - `tests/dummy_adapter.py`: deterministic fake engine for the tests (not on the command line)
 - `tests/lc0_model.py`: independent Python model of lc0 `MoveToNNIndex`, used to cross-check `moves.py`
 
 Add an engine by writing one adapter class with `capabilities()` and `evaluate()` and registering it in
 `evallabel/adapters/__init__.py`. A UCI engine only needs a profile (command, options, what to send, how to read the
-lines) on top of `UciPool`; see `lc0.py`, about 150 lines.
+lines) on top of `UciPool`; see `stockfish.py`.
