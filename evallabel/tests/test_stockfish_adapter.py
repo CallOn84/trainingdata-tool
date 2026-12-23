@@ -12,7 +12,8 @@ import chess
 import pytest
 
 from evallabel.adapters.base import Position
-from evallabel.adapters.stockfish import IncompleteSearch, RESET, StockfishAdapter, build_evaluation as sf_build, parse_line
+from evallabel.adapters.stockfish import (FROZEN_BUILDS_URL, IncompleteSearch, RESET, StockfishAdapter, build_evaluation as sf_build,
+                                          main as sf_main, parse_line)
 from evallabel.adapters.uci import EngineOutputError
 from evallabel.driver import Config, run
 from evallabel.shards import read_shard, valid_wdl
@@ -222,8 +223,9 @@ def test_frozen_engine_matches_a_full_reset_on_every_position():
 
 @needs_stock
 def test_a_stock_stockfish_is_rejected_by_the_selfcheck():
-    with pytest.raises(EngineOutputError, match="sf-nolearn.patch"):
+    with pytest.raises(EngineOutputError, match="sf-nolearn.patch") as err:
         StockfishAdapter(engine=STOCK, engines=1)
+    assert FROZEN_BUILDS_URL in str(err.value)      # a user with a stock engine is told where to download the right one
 
 
 @needs_frozen
@@ -253,3 +255,22 @@ def test_frozen_labels_do_not_depend_on_the_number_of_processes():
 
 def test_reset_command_is_the_hash_option():
     assert RESET == "setoption name Hash value 1"
+
+
+def test_the_check_command_rejects_a_missing_file(capsys):
+    assert sf_main(["/nonexistent/stockfish"]) == 2
+    assert "REJECTED /nonexistent/stockfish" in capsys.readouterr().err
+
+
+@needs_stock
+def test_the_check_command_rejects_a_stock_build_and_names_the_download(capsys):
+    assert sf_main([STOCK]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("REJECTED") and FROZEN_BUILDS_URL in err and "stockfish-frozen-" in err
+
+
+@needs_frozen
+def test_the_check_command_accepts_a_frozen_build(capsys):
+    assert sf_main([FROZEN]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("OK") and "Stockfish" in out and "frozen" in out

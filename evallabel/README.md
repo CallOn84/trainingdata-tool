@@ -75,7 +75,9 @@ which would give a mate and a blunder the same probability. Profile (fixed in `a
 `UCI_ShowWDL true`, `Threads 1`, `Hash 1`, `go depth D` (`--depth`, default 1: each legal move played once plus capture
 resolution, so a label describes the position and not a deeper line).
 
-It needs a Stockfish 18 built with `stockfish/sf-nolearn.patch` (3 lines; build steps in `stockfish/README.md`). A stock
+It needs a Stockfish with its learned tables frozen: download one from the releases of this repository (Linux and Windows,
+built by `.github/workflows/stockfish-frozen.yml`), or build it from the official source with `stockfish/sf-nolearn.patch`
+(3 lines; see `stockfish/README.md`). `python -m evallabel.adapters.stockfish PATH` checks any executable. A stock
 Stockfish learns while it searches, so its answer depends on the searches before it and only `ucinewgame` makes labels
 repeatable, which costs 12 to 15 ms against about 2 ms of search. With the tables frozen, the adapter clears only the
 transposition table (`setoption name Hash value 1`) before each position and never sends `ucinewgame`. Measured on a 12-thread
@@ -84,7 +86,7 @@ Ryzen with 259,865 positions from Elite games: 6 processes with 2 engines each r
 with 12 engines reaches only 1,740, because its reader threads share one interpreter lock, so use `--workers`. Labels are
 byte-identical for any number of engines and processes (checked with 12 and 5 engines). At start-up the adapter checks the executable (44
 positions of one game in a row against 44 fresh processes) and stops on a stock build.
-The labels are those of "Stockfish 18, depth 1, learned tables frozen": against a stock reset the best move's score changed in
+The labels are those of "Stockfish (the version used), depth 1, learned tables frozen" (measured on 18): against a stock reset the best move's score changed in
 3 of 559 positions and 504 positions had at least one move scored differently (policy distance 0.012 on average at 1 pawn).
 Several search threads per process are not offered. The answer then depends on thread timing, so a resumed shard would not match,
 and at depth 1 there is little to split: one process with 10 threads reached 503 positions per second against 949 with one.
@@ -147,7 +149,8 @@ Exit codes: 0 done, 3 stopped below `--min-free-gb`, 4 shard folder made under o
 - `evallabel/driver.py`: replay, batching, played and best values, shards, resume, disk guard
 - `evallabel/adapters/`: `base.py` (interface), `maia3.py` (official Maia-3 code path), `uci.py` (engine processes and pool),
   `lc0.py`, `lc0_bindings.py`, `stockfish.py`
-- `stockfish/`: `sf-nolearn.patch` and the build steps for the frozen-tables Stockfish
+- `stockfish/`: `sf-nolearn.patch` and the download, check and build steps for the frozen-tables Stockfish (the GitHub
+  workflow that publishes the builds is `.github/workflows/stockfish-frozen.yml` at the repository root)
 - `tests/fake_uci_engine.py`: fake lc0 for the tests (prints lc0's verbose move statistics, can be told to misbehave)
 - `tests/fake_lczero.py`: fake `lczero.backends` for the bindings adapter's tests
 - `tests/dummy_adapter.py`: deterministic fake engine for the tests (not on the command line)

@@ -1,0 +1,250 @@
+# Builds Stockfish with evallabel/stockfish/sf-nolearn.patch applied and publishes the executables as a GitHub release,
+# so nobody has to compile Stockfish to use the `stockfish` labelling adapter.
+#
+# The source is the official Stockfish tag plus the 3-line patch. There is no Stockfish fork to keep up to date.
+#
+# * Weekly (schedule): finds the newest official `sf_<number>` tag. If this repository has no release for it yet, the
+#   workflow builds, checks and publishes one. When the patch no longer applies or the check fails, nothing is published
+#   and the run fails (and opens an issue if issues are enabled), which is the signal to update the patch.
+# * Manual (workflow_dispatch): build a chosen tag, and publish it unless `release` is off.
+# * Push or pull request that touches the patch or this file: build and check only, nothing is published.
+#
+# Release tag: stockfish-frozen-<official tag>, for example stockfish-frozen-sf_19.
+# Scheduled and manually started runs only work from the default branch of the repository, so this file has to be there.
+
+name: stockfish-frozen
+
+on:
+  workflow_dispatch:
+    inputs:
+      stockfish_tag:
+        description: Official Stockfish tag to build (for example sf_19)
+        required: true
+        default: sf_19
+      release:
+        description: Publish the result as a release
+        type: boolean
+        default: true
+  schedule:
+    - cron: "17 5 * * 1"
+  push:
+    paths:
+      - evallabel/stockfish/sf-nolearn.patch
+      - .github/workflows/stockfish-frozen.yml
+  pull_request:
+    paths:
+      - evallabel/stockfish/sf-nolearn.patch
+      - .github/workflows/stockfish-frozen.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stockfish-frozen-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DEFAULT_TAG: sf_19
+  STOCKFISH_REPO: https://github.com/official-stockfish/Stockfish.git
+
+jobs:
+  resolve:
+    name: Pick the Stockfish tag
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      publish: ${{ steps.pick.outputs.publish }}
+    steps:
+      - id: pick
+        env:
+          INPUT_TAG: ${{ inputs.stockfish_tag }}
+          INPUT_RELEASE: ${{ inputs.release }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch)
+              tag="$INPUT_TAG"
+              publish="$INPUT_RELEASE"
+              ;;
+            schedule)
+              tag=$(git ls-remote --tags --refs "$STOCKFISH_REPO" 'sf_*' | sed 's|.*refs/tags/||' \
+                    | grep -E '^sf_[0-9]+(\.[0-9]+)?$' | sort -V | tail -n 1)
+              if gh release view "stockfish-frozen-$tag" > /dev/null 2>&1; then publish=skip; else publish=true; fi
+              ;;
+            *)
+              tag="$DEFAULT_TAG"
+              publish=false
+              ;;
+          esac
+          if ! printf '%s' "$tag" | grep -Eq '^sf_[0-9]+(\.[0-9]+)?$'; then
+            echo "::error::'$tag' is not an official Stockfish release tag (expected sf_<number>)"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Stockfish tag: $tag, publish: $publish"
+
+  build:
+    name: Build ${{ matrix.os }} ${{ matrix.arch }}
+    needs: resolve
+    if: needs.resolve.outputs.publish != 'skip'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux,   runner: ubuntu-22.04, comp: gcc,   arch: x86-64-avx2 }
+          - { os: linux,   runner: ubuntu-22.04, comp: gcc,   arch: x86-64-sse41-popcnt }
+          - { os: windows, runner: windows-2022, comp: mingw, arch: x86-64-avx2 }
+          - { os: windows, runner: windows-2022, comp: mingw, arch: x86-64-sse41-popcnt }
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+    steps:
+      # Keep line endings as they are, so the patch applies on Windows too.
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+        with:
+          path: tool
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - run: python -m pip install python-chess numpy
+
+      - name: Get the official Stockfish source and apply the patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$TAG" "$STOCKFISH_REPO" sf
+          if ! git -C sf apply ../tool/evallabel/stockfish/sf-nolearn.patch; then
+            echo "::error::evallabel/stockfish/sf-nolearn.patch does not apply to Stockfish $TAG. Update the patch (the function StatsEntry::operator<< in src/history.h probably changed)."
+            exit 1
+          fi
+          git -C sf diff --stat
+
+      - name: Set up MinGW (Windows)
+        if: matrix.os == 'windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc make git
+
+      # The first build step downloads the network that the Makefile names (about 100 MB).
+      - name: Build (Linux)
+        if: matrix.os == 'linux'
+        working-directory: sf/src
+        run: make -j"$(nproc)" profile-build ARCH=${{ matrix.arch }} COMP=${{ matrix.comp }}
+
+      - name: Build (Windows)
+        if: matrix.os == 'windows'
+        shell: msys2 {0}
+        working-directory: sf/src
+        run: make -j"$(nproc)" profile-build ARCH=${{ matrix.arch }} COMP=${{ matrix.comp }}
+
+      - name: Check that the build keeps its tables frozen
+        shell: bash
+        env:
+          PYTHONPATH: tool/evallabel
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.os }}" = windows ]; then
+            exe=$(cygpath -w "$PWD/sf/src/stockfish.exe")
+          else
+            exe="$PWD/sf/src/stockfish"
+          fi
+          python -m evallabel.adapters.stockfish "$exe"
+
+      - name: Name the executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir dist
+          if [ "${{ matrix.os }}" = windows ]; then
+            cp sf/src/stockfish.exe "dist/stockfish-frozen-$TAG-windows-${{ matrix.arch }}.exe"
+          else
+            cp sf/src/stockfish "dist/stockfish-frozen-$TAG-linux-${{ matrix.arch }}"
+          fi
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stockfish-frozen-${{ env.TAG }}-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    needs: [resolve, build]
+    if: needs.resolve.outputs.publish == 'true'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tool
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: stockfish-frozen-*
+          merge-multiple: true
+          path: dist
+
+      - name: Collect the files
+        run: |
+          set -euo pipefail
+          cp tool/evallabel/stockfish/sf-nolearn.patch dist/
+          curl -fsSL -o dist/Stockfish-Copying.txt "https://raw.githubusercontent.com/official-stockfish/Stockfish/$TAG/Copying.txt"
+          (cd dist && sha256sum stockfish-frozen-* sf-nolearn.patch > sha256sums.txt && cat sha256sums.txt)
+
+      - name: Write the release notes
+        run: |
+          cat > notes.md <<EOF
+          Stockfish ${TAG} with its learned tables switchable off, for the \`stockfish\` adapter of evallabel (trainingdata-tool).
+
+          Use one of the executables with \`--engine PATH\`. The \`avx2\` files need a CPU with AVX2 (Intel Haswell and later, AMD Zen and later); \`sse41-popcnt\` is for older CPUs. To check any Stockfish executable, run \`python -m evallabel.adapters.stockfish PATH\`.
+
+          The engine behaves like the official Stockfish ${TAG} unless the environment variable \`SF_NOLEARN\` is set, which the adapter does.
+
+          Source (GPL-3.0): the official Stockfish source at tag \`${TAG}\` (https://github.com/official-stockfish/Stockfish/tree/${TAG}) with \`sf-nolearn.patch\` applied. The patch is attached and lives at \`evallabel/stockfish/sf-nolearn.patch\` in this repository (built from commit ${GITHUB_SHA}). Stockfish's licence text is attached as \`Stockfish-Copying.txt\`. Checksums are in \`sha256sums.txt\`.
+          EOF
+          cat notes.md
+
+      - name: Create or update the release
+        run: |
+          set -euo pipefail
+          rel="stockfish-frozen-$TAG"
+          if gh release view "$rel" > /dev/null 2>&1; then
+            gh release upload "$rel" dist/* --clobber
+            gh release edit "$rel" --notes-file notes.md
+          else
+            gh release create "$rel" dist/* --title "Stockfish $TAG, frozen tables" --notes-file notes.md --target "$GITHUB_SHA"
+          fi
+
+  notify:
+    name: Open an issue when the weekly build fails
+    needs: [resolve, build]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-22.04
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.resolve.outputs.tag }}
+    steps:
+      - run: |
+          set -euo pipefail
+          title="Frozen Stockfish build failed for $TAG"
+          open=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ -z "$open" ]; then
+            gh issue create --title "$title" --body "The weekly workflow could not build Stockfish $TAG with evallabel/stockfish/sf-nolearn.patch, or the build failed the frozen-tables check. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID . Until this is fixed, the newest release is for an older Stockfish."
+          fi

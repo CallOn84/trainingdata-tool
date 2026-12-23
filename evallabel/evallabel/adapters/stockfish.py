@@ -66,6 +66,8 @@ from ..manifest import file_sha256
 from .base import EngineAdapter, Evaluation, Position
 from .uci import EngineOutputError, UciEngine, UciPool, position_command, start_engines
 
+FROZEN_BUILDS_URL = "https://github.com/CallOn84/trainingdata-tool/releases"   # prebuilt patched Stockfish, see the README
+
 MULTIPV = 256
 SCORE_CLAMP = 10.0   # pawns
 FROZEN_ENV = {"SF_NOLEARN": "1"}          # read by the patched build; a stock build ignores it
@@ -286,9 +288,38 @@ class StockfishAdapter(EngineAdapter):
             for b, got in zip(boards, in_a_row):
                 if self._raw(other, b, fresh=True) != got:
                     raise EngineOutputError(
-                        "Stockfish selfcheck: a position gave a different answer after other searches than on a fresh "
-                        "process, so this engine still learns while it searches (or SF_NOLEARN is ignored). Build "
-                        "Stockfish with evallabel/stockfish/sf-nolearn.patch applied (see the README) and pass that "
+                        "Stockfish selfcheck: this is a stock Stockfish. A position gave a different answer after other "
+                        "searches than on a fresh process, so the engine still learns while it searches (or SF_NOLEARN "
+                        "is ignored), and a stock build would need 15 ms per position for `ucinewgame`, about 3 weeks "
+                        "for the Elite database. The tool needs the frozen-tables build: download it from "
+                        f"{FROZEN_BUILDS_URL} (files named stockfish-frozen-*), or build it from an official Stockfish "
+                        "with evallabel/stockfish/sf-nolearn.patch (see evallabel/stockfish/README.md), then pass that "
                         f"executable with --engine. Position: {b.fen()}")
         finally:
             other.close()
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """`python -m evallabel.adapters.stockfish PATH`: say whether PATH is a build this adapter accepts. Exit 0 yes, 2 no."""
+    import argparse
+    import sys
+    parser = argparse.ArgumentParser(
+        prog="python -m evallabel.adapters.stockfish",
+        description="Check that a Stockfish executable is the frozen-tables build the stockfish adapter needs.")
+    parser.add_argument("engine", help="path to the Stockfish executable")
+    args = parser.parse_args(argv)
+    try:
+        adapter = StockfishAdapter(engine=args.engine)
+    except (EngineOutputError, OSError, ValueError) as exc:
+        print(f"REJECTED {args.engine}: {exc}", file=sys.stderr)
+        return 2
+    try:
+        print(f"OK {args.engine}: {adapter.identity()['engine']}, learned tables frozen, "
+              f"{len(SELFCHECK_GAME)} positions agree with a fresh process")
+    finally:
+        adapter.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
