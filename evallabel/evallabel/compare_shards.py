@@ -6,6 +6,7 @@ size picks a different matrix-multiply kernel), this shows how far apart the lab
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 from .shards import read_shard
 
@@ -44,7 +45,7 @@ def main(argv=None) -> int:
     if len(args) != 2:
         print("usage: python -m evallabel.compare_shards OLD.bin NEW.bin", file=sys.stderr)
         return 2
-    same = open(args[0], "rb").read() == open(args[1], "rb").read()
+    same = Path(args[0]).read_bytes() == Path(args[1]).read_bytes()
     print("byte-identical" if same else "bytes differ")
     result = compare(*args)
     for key, value in result.items():
