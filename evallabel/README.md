@@ -26,8 +26,9 @@ format prints other indices; the adapter notices and stops. `--engines N` starts
 all round trip; how many pay off on your GPU is measured with `--max-games`.
 
 Every search is preceded by `ucinewgame`, so a position's answer does not depend on what the process saw before
-(needed for repeatable labels and for resuming). On lc0 that is about half of the 5 ms a position takes, and skipping it
-would let lc0 reuse its search tree.
+(needed for repeatable labels and for resuming). Skipping it was measured on 3,468 positions from 40 games with one
+process: 911 of them got different labels (policy up to 0.69 apart, a different top move in 6), and the run was only
+about 20% faster (222 against 179 positions per second). The reset stays.
 An engine that dies or hangs past the timeout is restarted and the position retried once; a second failure leaves that
 position without labels and counts it (`failed_positions`). An engine whose output does not match what the adapter
 relies on (a missing option, a missing move, a wrong index) stops the run with a message.
