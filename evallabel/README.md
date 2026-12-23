@@ -36,6 +36,60 @@ relies on (a missing option, a missing move, a wrong index) stops the run with a
 At start-up the adapter runs a self-check on a few fixed positions (Black to move, castling, promotion, a position with
 history, and the same position twice).
 
+### lc0-bindings
+
+    python -m evallabel.cli label --pgn kept.pgn --out labels_lc0 --adapter lc0-bindings --weights net.pb.gz
+    # faster: several processes, each labelling every Nth shard (same command with --workers 4 --worker 0 to 3)
+
+The same labels as `lc0` (one node, the net's own policy and value) through lc0's Python bindings, which hand the GPU 256
+positions per call instead of one UCI round trip each. On an RTX 3070 and a 128x10 attention net the network alone runs
+at about 23,900 positions per second in float16 (12,100 in float32), against at most 407 for `lc0` over UCI with 8 processes.
+The whole pipeline (game replay, labels, shards) on 259,865 Elite positions: 1 process 5,116 positions per second, 3 processes
+about 13,000, 4 about 15,300, 6 about 17,300 (19 hours for 1.19 billion); the rest of the time is Python in the driver, so
+`--workers 4` to `6` pays off. Shards are byte-identical for 1 and 3 processes. Float16 against float32 and against lc0 over
+UCI (100 games, 8,540 positions): the best move changes in 11 to 15 positions, policy up to 0.007 apart, value up to 0.005.
+The bindings are not in lc0's releases: build lc0 with `meson setup build -Dpython_bindings=true`, copy
+`build/backends.*.so` into a folder `lczero/` that also holds an empty `__init__.py`, and put the parent folder on
+`PYTHONPATH` (and the CUDA libraries on `LD_LIBRARY_PATH`).
+`--backend` picks the lc0 backend (default `cuda-fp16`; `cuda` is float32). The backend options are fixed
+(`policy_head=vanilla,value_head=winner,max_batch=256`). Policy is the softmax over the legal moves' logits at temperature 1;
+value is the net's raw `q` and `d`. lc0 over UCI prints a root value it has adjusted a little (rms 0.0017 apart), so the two
+adapters' value labels differ by about that much. Float16 results depend slightly on the batch size, so every network call has
+exactly 256 positions (a short batch is padded and the padding dropped): labels do not depend on `--batch-size` or
+`--chunk-games`, and a resumed run matches. There is no `ucinewgame` question, because the bindings keep no state between
+calls. Tablebases are not used. The manifest records the weights' SHA-256, the backend, the options and the batch size.
+`Weights.blocks()` and `Weights.filters()` are never called (they crash on a net with an attention body).
+
+### stockfish
+
+    # 6 processes with 2 engines each; run the same command with --worker 0 to 5 (each labels every 6th shard)
+    for i in 0 1 2 3 4 5; do
+      python -m evallabel.cli label --pgn kept.pgn --out labels_sf --adapter stockfish --engine /path/to/frozen/stockfish \
+          --engines 2 --workers 6 --worker $i &
+    done; wait
+
+One depth-1 MultiPV search per position over every legal move. Value: the win/draw/loss of the best line. Policy: softmax of
+each move's score in pawns (`cp / 100`, mate = 10 pawns, clamped to +-10) at `--temperature` (default 0.5 pawns, provisional).
+The score is used for the policy and not the WDL because Stockfish's WDL saturates at 1000-0-0 in any clearly won position,
+which would give a mate and a blunder the same probability. Profile (fixed in `adapters/stockfish.py`): `MultiPV 256`,
+`UCI_ShowWDL true`, `Threads 1`, `Hash 1`, `go depth D` (`--depth`, default 1: each legal move played once plus capture
+resolution, so a label describes the position and not a deeper line).
+
+It needs a Stockfish 18 built with `stockfish/sf-nolearn.patch` (3 lines; build steps in `stockfish/README.md`). A stock
+Stockfish learns while it searches, so its answer depends on the searches before it and only `ucinewgame` makes labels
+repeatable, which costs 12 to 15 ms against about 2 ms of search. With the tables frozen, the adapter clears only the
+transposition table (`setoption name Hash value 1`) before each position and never sends `ucinewgame`. Measured on a 12-thread
+Ryzen with 259,865 positions from Elite games: 6 processes with 2 engines each reach 4,480 positions per second (3.1 days for
+1.19 billion; the engines alone reach 4,836), against 651 for 12 engines with a stock `ucinewgame` reset. One Python process
+with 12 engines reaches only 1,740, because its reader threads share one interpreter lock, so use `--workers`. Labels are
+byte-identical for any number of engines and processes (checked with 12 and 5 engines). At start-up the adapter checks the executable (44
+positions of one game in a row against 44 fresh processes) and stops on a stock build.
+The labels are those of "Stockfish 18, depth 1, learned tables frozen": against a stock reset the best move's score changed in
+3 of 559 positions and 504 positions had at least one move scored differently (policy distance 0.012 on average at 1 pawn).
+Several search threads per process are not offered. The answer then depends on thread timing, so a resumed shard would not match,
+and at depth 1 there is little to split: one process with 10 threads reached 503 positions per second against 949 with one.
+The manifest records the engine's version string and the SHA-256 of the executable, which contains its networks.
+
 ### maia3
 
 Speed: run ONE process (the default). It keeps up to `--inflight` model calls (default 8) in flight, so input
@@ -92,8 +146,10 @@ Exit codes: 0 done, 3 stopped below `--min-free-gb`, 4 shard folder made under o
 - `evallabel/elo.py`: `--elo-mode game-avg | side | fixed:N`
 - `evallabel/driver.py`: replay, batching, played and best values, shards, resume, disk guard
 - `evallabel/adapters/`: `base.py` (interface), `maia3.py` (official Maia-3 code path), `uci.py` (engine processes and pool),
-  `lc0.py`
+  `lc0.py`, `lc0_bindings.py`, `stockfish.py`
+- `stockfish/`: `sf-nolearn.patch` and the build steps for the frozen-tables Stockfish
 - `tests/fake_uci_engine.py`: fake lc0 for the tests (prints lc0's verbose move statistics, can be told to misbehave)
+- `tests/fake_lczero.py`: fake `lczero.backends` for the bindings adapter's tests
 - `tests/dummy_adapter.py`: deterministic fake engine for the tests (not on the command line)
 - `tests/lc0_model.py`: independent Python model of lc0 `MoveToNNIndex`, used to cross-check `moves.py`
 

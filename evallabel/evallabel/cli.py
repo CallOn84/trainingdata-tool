@@ -18,11 +18,18 @@ def main(argv=None, adapter=None) -> int:
     lab.add_argument("--pgn", required=True)
     lab.add_argument("--out", required=True, help="folder for eval_<first game>.bin shards and manifest.json")
     lab.add_argument("--adapter", default="maia3", choices=list(ADAPTERS))
-    lab.add_argument("--engine", default=None, help="lc0 only: the engine executable (default: lc0 from PATH)")
-    lab.add_argument("--weights", default=None, help="lc0 only: network file (your own weights or a Maia-1 net)")
-    lab.add_argument("--engines", type=int, default=1, help="lc0 only: engine processes (lc0 waits on every round trip, so several help)")
+    lab.add_argument("--engine", default=None, help="lc0 and stockfish: the engine executable (default: lc0 or stockfish from PATH; "
+                                                    "stockfish must be the frozen-tables build, see evallabel/stockfish/README.md)")
+    lab.add_argument("--weights", default=None, help="lc0 and lc0-bindings: network file (your own weights or a Maia-1 net)")
+    lab.add_argument("--backend", default="cuda-fp16", help="lc0-bindings only: lc0 backend (default cuda-fp16; cuda is float32)")
+    lab.add_argument("--depth", type=int, default=1,
+                     help="stockfish only: search depth (default 1: every legal move played once plus capture resolution, no deeper search)")
+    lab.add_argument("--temperature", type=float, default=0.5,
+                     help="stockfish only: softmax temperature in pawns that turns per-move scores into probabilities (default 0.5, provisional)")
+    lab.add_argument("--engines", type=int, default=1,
+                     help="lc0 and stockfish: engine processes in this labelling process (one search thread each). For stockfish use 1 or 2 here and add --workers instead: one Python process cannot keep more than about 2 engines busy")
     lab.add_argument("--engine-option", action="append", default=[], metavar="NAME=VALUE",
-                     help="lc0 only: an extra UCI option, e.g. Backend=cuda-fp16 (options fixed by the adapter cannot be set)")
+                     help="lc0 and stockfish: an extra UCI option, e.g. Backend=cuda-fp16 (options fixed by the adapter cannot be set)")
     lab.add_argument("--model", default="maia3-79m", help="maia3 only: model alias")
     lab.add_argument("--checkpoint", default=None, help="maia3 only: local .pt file")
     lab.add_argument("--device", default=None, help="maia3 only: cuda or cpu (default: cuda if available)")
@@ -64,7 +71,7 @@ def main(argv=None, adapter=None) -> int:
 
     uses_elo = args.adapter == "maia3"
     if not uses_elo:
-        # lc0 takes no rating; fixed:0 also keeps games with a missing Elo from being skipped
+        # lc0 and Stockfish take no rating; fixed:0 also keeps games with a missing Elo from being skipped
         if args.elo_mode is not None or args.elo_max is not None:
             ap.error("--elo-mode and --elo-max apply to the maia3 adapter only")
         args.elo_mode = "fixed:0"
@@ -73,14 +80,20 @@ def main(argv=None, adapter=None) -> int:
     parse_mode(args.elo_mode)  # fail early on a bad value
     if args.engines < 1:
         ap.error("--engines must be at least 1")
-    if args.adapter == "lc0" and not args.weights:
-        ap.error("--weights is required with --adapter lc0")
+    if args.adapter in ("lc0", "lc0-bindings") and not args.weights:
+        ap.error(f"--weights is required with --adapter {args.adapter}")
+    if args.depth < 1:
+        ap.error("--depth must be at least 1")
+    if args.temperature <= 0:
+        ap.error("--temperature must be positive")
     engine_options = {}
     for item in args.engine_option:
         name, sep, value = item.partition("=")
         if not sep or not name:
             ap.error(f"--engine-option expects NAME=VALUE, got {item!r}")
         engine_options[name] = value
+    if engine_options and args.adapter not in ("lc0", "stockfish"):
+        ap.error("--engine-option applies to the lc0 and stockfish adapters only")
     if not 0 <= args.worker < args.workers:
         ap.error("--worker must be between 0 and --workers - 1")
     if args.inflight < 1:
@@ -97,6 +110,11 @@ def main(argv=None, adapter=None) -> int:
                        graph=not args.no_graph, graph_batch=args.batch_size)
     if adapter is None and args.adapter == "lc0":
         options = dict(weights=args.weights, engine=args.engine or "lc0", engines=args.engines, extra_options=engine_options)
+    if adapter is None and args.adapter == "lc0-bindings":
+        options = dict(weights=args.weights, backend=args.backend)
+    if adapter is None and args.adapter == "stockfish":
+        options = dict(depth=args.depth, temperature=args.temperature, engine=args.engine or "stockfish", engines=args.engines,
+                       extra_options=engine_options)
     if adapter is None:
         adapter = make_adapter(args.adapter, **options)
     cfg = Config(pgn=args.pgn, out=args.out, shard_games=args.shard_games, chunk_games=args.chunk_games,
