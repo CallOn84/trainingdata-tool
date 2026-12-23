@@ -281,14 +281,13 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
   pgn_t pgn[1];
   pgn_open(pgn, pgn_file_name.c_str());
   try {
-    while (pgn_next_game(pgn) &&
-           static_cast<int64_t>(game_count) < max_games) {
+    for (; pgn_next_game(pgn) && static_cast<int64_t>(game_count) < max_games;
+         ++game_count) {
       // The game has to be read even when it is skipped: reading its moves is
       // what moves the PGN reader on to the next game.
       GameJob job{game_count, PGNGame(pgn)};
       if (writer.IsFinished(first_file_index + game_count)) {
         ++skipped;
-        game_count++;
         continue;
       }
       if (eval.follow) {
@@ -303,7 +302,6 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
       } else {
         process(job);
       }
-      game_count++;
     }
   } catch (...) {
     queue.Abort();
