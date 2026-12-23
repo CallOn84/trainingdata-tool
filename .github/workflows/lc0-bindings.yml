@@ -284,6 +284,18 @@ jobs:
           git clone --depth 1 --branch "$TAG" --recurse-submodules --shallow-submodules "$LC0_REPO" lc0
           git -C lc0 log -1 --oneline
 
+      # lc0's zlib wrap downloads zlib over plain http from zlib.net, and on GitHub's runners that download fails the
+      # wrap's hash check. Meson uses a file in subprojects/packagecache when its hash matches the wrap, so the same two
+      # files (zlib 1.2.11 and its meson patch, checked against SHA256SUMS) are kept in this repository.
+      - name: Put the zlib sources where meson looks for them
+        run: |
+          set -euo pipefail
+          (cd tool/.github/vendor/lc0-wraps && sha256sum -c SHA256SUMS)
+          mkdir -p lc0/subprojects/packagecache
+          cp tool/.github/vendor/lc0-wraps/zlib-1.2.11.tar.gz tool/.github/vendor/lc0-wraps/zlib-1.2.11-4-wrap.zip lc0/subprojects/packagecache/
+          grep -E "source_hash|patch_hash" lc0/subprojects/zlib.wrap
+          sha256sum lc0/subprojects/packagecache/zlib-*
+
       # Only the parts the build needs: the compiler, the runtime, cuBLAS and the Visual Studio integration.
       - name: Install the CUDA toolkit (build only, the runner has no GPU)
         run: |
