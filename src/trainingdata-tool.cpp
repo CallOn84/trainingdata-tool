@@ -33,7 +33,7 @@
 constexpr size_t kDefaultFilesPerDir = 10000;
 // With no -max-games-to-convert the limit is this, which no input reaches. It
 // is a cap, never a target.
-constexpr int64_t kNoGameLimit = std::numeric_limits<int64_t>::max();
+constexpr int64_t kNoGameLimit = (std::numeric_limits<int64_t>::max)();
 // How often a progress line is printed. Fixed, not an option.
 constexpr std::chrono::milliseconds kProgressInterval(10000);
 const char *kDefaultErrorLog = "convert_errors.log";
