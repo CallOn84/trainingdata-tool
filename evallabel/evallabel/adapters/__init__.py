@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from .base import EngineAdapter, Evaluation, Position  # noqa: F401
 
-ADAPTERS = ("maia3", "lc0", "stockfish")
+ADAPTERS = ("maia3", "lc0")
 
 
 def make_adapter(name: str, **options) -> EngineAdapter:
@@ -13,7 +13,4 @@ def make_adapter(name: str, **options) -> EngineAdapter:
     if name == "lc0":
         from .lc0 import Lc0Adapter
         return Lc0Adapter(**options)
-    if name == "stockfish":
-        from .stockfish import StockfishAdapter
-        return StockfishAdapter(**options)
     raise ValueError(f"unknown adapter {name!r}; available: {', '.join(ADAPTERS)}")

@@ -1,7 +1,7 @@
 """UCI engine processes and a pool of them that answers batches of positions.
 
 `UciEngine` is one child process speaking UCI. `UciPool` owns several of them, one worker thread each, and exposes
-the submit/collect split the driver uses to overlap engine work with its own. The adapters (lc0.py, stockfish.py)
+the submit/collect split the driver uses to overlap engine work with its own. The adapter (lc0.py)
 only say what to send and how to read the answer.
 
 Two kinds of failure, handled differently:
