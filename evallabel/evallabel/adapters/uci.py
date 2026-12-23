@@ -1,7 +1,7 @@
 """UCI engine processes and a pool of them that answers batches of positions.
 
 `UciEngine` is one child process speaking UCI. `UciPool` owns several of them, one worker thread each, and exposes
-the submit/collect split the driver uses to overlap engine work with its own. The adapter (lc0.py)
+the submit/collect split the driver uses to overlap engine work with its own. The adapters (lc0.py, stockfish.py)
 only say what to send and how to read the answer.
 
 Two kinds of failure, handled differently:
@@ -17,6 +17,7 @@ Two kinds of failure, handled differently:
 from __future__ import annotations
 
 import collections
+import os
 import queue
 import subprocess
 import threading
@@ -35,25 +36,31 @@ class EngineOutputError(RuntimeError):
     """The engine's output does not match what the adapter expects. Not retried."""
 
 
-def position_command(pos: Position) -> str:
-    """`position fen <oldest board> moves ...`, so the engine sees the same history the driver holds.
+def position_parts(pos: Position):
+    """(start FEN, move list as UCI strings): the oldest board of the history and the moves from it to the position.
 
-    Without the move list (a Position built by hand) only the position itself is sent.
+    Without the move list (a Position built by hand) it is the position itself and no moves.
     """
     history = pos.history
     if pos.moves and history and len(pos.moves) == len(history) - 1:
-        text = "position fen " + history[0].fen() + " moves " + " ".join(m.uci() for m in pos.moves)
-    else:
-        text = "position fen " + pos.board.fen()
-    return text
+        return history[0].fen(), [m.uci() for m in pos.moves]
+    return pos.board.fen(), []
+
+
+def position_command(pos: Position) -> str:
+    """`position fen <oldest board> moves ...`, so the engine sees the same history the driver holds."""
+    fen, moves = position_parts(pos)
+    return "position fen " + fen + (" moves " + " ".join(moves) if moves else "")
 
 
 class UciEngine:
     """One engine process. Used by one thread at a time."""
 
-    def __init__(self, command: Sequence[str], options: Dict[str, str], timeout: float = 120.0, label: str = "engine"):
+    def __init__(self, command: Sequence[str], options: Dict[str, str], timeout: float = 120.0, label: str = "engine",
+                 env: Optional[Dict[str, str]] = None):
         self.command = list(command)
         self.options = dict(options)
+        self.env = dict(env) if env else None      # added to this process's environment for the child
         self.timeout = timeout
         self.label = label
         self.id_name = ""
@@ -68,7 +75,8 @@ class UciEngine:
     def _start(self) -> None:
         try:
             proc = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1)
+                                    stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                                    env={**os.environ, **self.env} if self.env else None)
         except OSError as exc:
             raise EngineOutputError(f"cannot start {self.command[0]!r}: {exc}") from exc
         self._proc = proc
@@ -140,14 +148,17 @@ class UciEngine:
 
     # -- use --------------------------------------------------------------------------------------------------
 
-    def search(self, position: str, go: str, fresh: bool = True) -> List[str]:
+    def search(self, position: str, go: str, fresh: bool = True, before: Sequence[str] = ()) -> List[str]:
         """Run one search and return every output line up to `bestmove`.
 
         With `fresh` the engine is told `ucinewgame` first, which clears its tree, hash and history so the answer
         does not depend on which positions it saw before (needed for repeatable labels and for resuming).
+        `before` is a list of other commands sent first, for an engine that is reset some other way.
         """
         if fresh:
             self._send("ucinewgame")
+        for command in before:
+            self._send(command)
         self._send(position)
         self._send(go)
         return self._read_until("bestmove")
@@ -261,11 +272,12 @@ class UciPool:
             engine.close()
 
 
-def start_engines(count: int, command: Sequence[str], options: Dict[str, str], timeout: float, label: str) -> List[UciEngine]:
+def start_engines(count: int, command: Sequence[str], options: Dict[str, str], timeout: float, label: str,
+                  env: Optional[Dict[str, str]] = None) -> List[UciEngine]:
     engines: List[UciEngine] = []
     try:
         for k in range(count):
-            engines.append(UciEngine(command, options, timeout=timeout, label=f"{label} #{k}"))
+            engines.append(UciEngine(command, options, timeout=timeout, label=f"{label} #{k}", env=env))
     except BaseException:
         for e in engines:
             e.close()
