@@ -66,10 +66,13 @@ class ProgressMonitor {
   // @max_games is the cap on games for this file (the count never exceeds it).
   // @every_minute, when set, returns an extra line that is printed about once a
   // minute, for example the eval label statistics.
+  // @skipped, when set, counts games that need no work because an earlier run
+  // finished them. They count towards the percentage but not towards the speed.
   ProgressMonitor(ReportSink& sink, const std::string& pgn_path,
                   const std::atomic<size_t>& finished, int64_t max_games,
                   std::chrono::milliseconds interval,
-                  std::function<std::string()> every_minute = nullptr);
+                  std::function<std::string()> every_minute = nullptr,
+                  const std::atomic<size_t>* skipped = nullptr);
   ~ProgressMonitor();
   ProgressMonitor(const ProgressMonitor&) = delete;
   ProgressMonitor& operator=(const ProgressMonitor&) = delete;
@@ -82,6 +85,7 @@ class ProgressMonitor {
 
   ReportSink& sink_;
   const std::atomic<size_t>& finished_;
+  const std::atomic<size_t>* skipped_;
   const int64_t max_games_;
   const std::chrono::milliseconds interval_;
   std::function<std::string()> every_minute_;

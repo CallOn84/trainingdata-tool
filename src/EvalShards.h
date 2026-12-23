@@ -2,11 +2,14 @@
 #define TRAININGDATA_TOOL_EVALSHARDS_H
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -27,6 +30,10 @@
 //
 // Apply() can be called from several threads at once. Games may arrive in any
 // order; shards are loaded when first needed and the last few stay cached.
+//
+// While the labelling stage is still running, Rescan() finds the shards that
+// finished since the last look and WaitFor() waits for the shard of a game, so
+// the games of a PGN can be converted as their labels appear.
 
 enum class EvalOutcome {
   kApplied,
@@ -59,11 +66,31 @@ struct EvalStats {
 class EvalShards {
  public:
   // Indexes every finished shard (eval_*.bin) in @directory.
-  // Throws
-  // std::runtime_error when the directory holds none or a header is wrong.
-  explicit EvalShards(const std::string& directory);
+  // Throws std::runtime_error when the directory holds none (unless
+  // @allow_empty, for a labelling stage that has not finished a shard yet) or a
+  // header is wrong.
+  explicit EvalShards(const std::string& directory, bool allow_empty = false);
 
-  size_t shard_count() const { return shards_.size(); }
+  size_t shard_count() const;
+
+  // Games per shard, from manifest.json in the shard folder, or 0 when the
+  // folder has no manifest or it does not say.
+  uint32_t shard_games() const { return shard_games_; }
+
+  // Indexes the shards that finished since the last scan and returns how many
+  // that are. Can be called while other threads call Apply().
+  size_t Rescan();
+
+  // True when a shard holds @ordinal, or one that starts after it exists (so
+  // the labelling stage went past it). False when the game belongs to a shard
+  // that is not finished yet. Needs shard_games() for the newest shard.
+  bool Covers(uint32_t ordinal) const;
+
+  // Returns when Covers(@ordinal), scanning the folder every @poll. Calls
+  // @on_wait with the ordinal once when the wait starts and again about every
+  // 10 seconds after that. Waits as long as it takes.
+  void WaitFor(uint32_t ordinal, std::chrono::milliseconds poll,
+               const std::function<void(uint32_t)>& on_wait);
 
   // Overwrites labels in the V6 records of one game. @ordinal is the position
   // of the game in the PGN the shards were made from, counting from 0.
@@ -118,16 +145,21 @@ class EvalShards {
   // The shard that holds @ordinal, loaded if needed, or null when no shard
   // starts at or before it. @ref is null when the shard has no such game.
   std::shared_ptr<const Shard> Find(uint32_t ordinal, const GameRef** ref);
-  std::shared_ptr<const Shard> GetShard(size_t shard_index);
-  std::shared_ptr<const Shard> LoadShard(size_t shard_index) const;
+  std::shared_ptr<const Shard> GetShard(const ShardInfo& info);
+  std::shared_ptr<const Shard> LoadShard(const ShardInfo& info) const;
 
-  std::vector<ShardInfo> shards_;  // sorted by first_game, never changes
-  // Recently loaded shards, oldest first. Threads convert games that are close
-  // together in the PGN, so two shards are in use at most; the third entry is
-  // slack. A thread that still uses an evicted shard keeps it alive.
+  const std::string directory_;
+  uint32_t shard_games_ = 0;
+  std::mutex rescan_mutex_;  // one scan at a time
+  mutable std::shared_mutex shards_mutex_;
+  std::vector<ShardInfo> shards_;  // sorted by first_game; only Rescan adds
+  // Recently loaded shards, oldest first, by the first game of the shard.
+  // Threads convert games that are close together in the PGN, so two shards are
+  // in use at most; the third entry is slack. A thread that still uses an
+  // evicted shard keeps it alive.
   static constexpr size_t kCachedShards = 3;
   std::mutex cache_mutex_;
-  std::deque<std::pair<size_t, std::shared_ptr<const Shard>>> cache_;
+  std::deque<std::pair<uint32_t, std::shared_ptr<const Shard>>> cache_;
   AtomicStats stats_;
 };
 

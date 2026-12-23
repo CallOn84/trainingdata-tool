@@ -113,9 +113,11 @@ ProgressMonitor::ProgressMonitor(ReportSink& sink, const std::string& pgn_path,
                                  const std::atomic<size_t>& finished,
                                  int64_t max_games,
                                  std::chrono::milliseconds interval,
-                                 std::function<std::string()> every_minute)
+                                 std::function<std::string()> every_minute,
+                                 const std::atomic<size_t>* skipped)
     : sink_(sink),
       finished_(finished),
+      skipped_(skipped),
       max_games_(max_games),
       interval_(interval),
       every_minute_(std::move(every_minute)) {
@@ -160,7 +162,8 @@ void ProgressMonitor::Run() {
         seconds > 0.0
             ? static_cast<double>(done - samples.front().second) / seconds
             : 0.0;
-    sink_.Line(format_progress(done, counted_, speed));
+    const size_t shown = done + (skipped_ ? skipped_->load() : 0);
+    sink_.Line(format_progress(shown, counted_, speed));
     if (every_minute_ && now - last_extra >= window) {
       last_extra = now;
       sink_.Line(every_minute_());

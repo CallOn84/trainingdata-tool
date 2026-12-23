@@ -7,7 +7,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
+#include <thread>
+#include <unordered_set>
 
 static_assert(std::endian::native == std::endian::little,
               "Shard files are little endian and are read with memcpy.");
@@ -142,35 +145,84 @@ bool IsShardFile(const std::string& name) {
 
 }  // namespace
 
-EvalShards::EvalShards(const std::string& directory) {
+EvalShards::EvalShards(const std::string& directory, bool allow_empty)
+    : directory_(directory) {
   namespace fs = std::filesystem;
   if (!fs::is_directory(directory)) {
     throw std::runtime_error("Eval shard folder not found: " + directory);
   }
-  for (const auto& entry : fs::directory_iterator(directory)) {
+  Rescan();
+  if (shards_.empty() && !allow_empty) {
+    throw std::runtime_error("No eval_*.bin shards found in " + directory);
+  }
+  // "shard_games": 10000 in manifest.json. A plain search is enough for the one
+  // number the tool needs from it.
+  std::ifstream manifest(fs::path(directory) / "manifest.json");
+  if (manifest) {
+    std::string text((std::istreambuf_iterator<char>(manifest)),
+                     std::istreambuf_iterator<char>());
+    const std::string key = "\"shard_games\"";
+    const size_t at = text.find(key);
+    if (at != std::string::npos) {
+      size_t pos = text.find(':', at + key.size());
+      if (pos != std::string::npos) {
+        ++pos;
+        while (pos < text.size() && text[pos] == ' ') ++pos;
+        unsigned long long value = 0;
+        bool digits = false;
+        while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9' &&
+               value < 4000000000ull) {
+          value = value * 10 + static_cast<unsigned>(text[pos] - '0');
+          digits = true;
+          ++pos;
+        }
+        if (digits && value > 0 && value < 4000000000ull) {
+          shard_games_ = static_cast<uint32_t>(value);
+        }
+      }
+    }
+  }
+}
+
+size_t EvalShards::shard_count() const {
+  std::shared_lock<std::shared_mutex> lock(shards_mutex_);
+  return shards_.size();
+}
+
+size_t EvalShards::Rescan() {
+  namespace fs = std::filesystem;
+  std::lock_guard<std::mutex> scan_lock(rescan_mutex_);
+  std::unordered_set<std::string> known;
+  {
+    std::shared_lock<std::shared_mutex> lock(shards_mutex_);
+    for (const ShardInfo& shard : shards_) known.insert(shard.path);
+  }
+  std::vector<ShardInfo> added;
+  for (const auto& entry : fs::directory_iterator(directory_)) {
     if (!entry.is_regular_file()) continue;
     const std::string name = entry.path().filename().string();
     // Unfinished shards are called eval_*.bin.tmp and are skipped here, as are
     // manifest.json and the .stats.json files.
     if (!IsShardFile(name)) continue;
+    const std::string path = entry.path().string();
+    if (known.count(path)) continue;
     std::ifstream in(entry.path(), std::ios::binary);
     uint8_t header[kHeaderSize];
     if (!in.read(reinterpret_cast<char*>(header), kHeaderSize)) {
-      throw std::runtime_error("Cannot read the header of " +
-                               entry.path().string());
+      throw std::runtime_error("Cannot read the header of " + path);
     }
     if (std::memcmp(header, kMagic, 4) != 0 || header[4] != kVersion) {
-      throw std::runtime_error(entry.path().string() +
-                               " is not a version 1 shard file");
+      throw std::runtime_error(path + " is not a version 1 shard file");
     }
     ShardInfo shard;
-    shard.path = entry.path().string();
+    shard.path = path;
     shard.first_game = Read<uint32_t>(header + 8);
-    shards_.push_back(std::move(shard));
+    added.push_back(std::move(shard));
   }
-  if (shards_.empty()) {
-    throw std::runtime_error("No eval_*.bin shards found in " + directory);
-  }
+  if (added.empty()) return 0;
+
+  std::unique_lock<std::shared_mutex> lock(shards_mutex_);
+  for (ShardInfo& shard : added) shards_.push_back(std::move(shard));
   std::sort(shards_.begin(), shards_.end(),
             [](const ShardInfo& a, const ShardInfo& b) {
               return a.first_game < b.first_game;
@@ -182,11 +234,44 @@ EvalShards::EvalShards(const std::string& directory) {
                                shards_[i - 1].path + " and " + shards_[i].path);
     }
   }
+  return added.size();
+}
+
+bool EvalShards::Covers(uint32_t ordinal) const {
+  std::shared_lock<std::shared_mutex> lock(shards_mutex_);
+  auto it = std::upper_bound(shards_.begin(), shards_.end(), ordinal,
+                             [](uint32_t value, const ShardInfo& shard) {
+                               return value < shard.first_game;
+                             });
+  if (it == shards_.begin()) return false;
+  // A shard that starts after the game means the labelling stage went past it.
+  if (it != shards_.end()) return true;
+  const ShardInfo& newest = *(it - 1);
+  return shard_games_ == 0 ||
+         static_cast<uint64_t>(ordinal) <
+             static_cast<uint64_t>(newest.first_game) + shard_games_;
+}
+
+void EvalShards::WaitFor(uint32_t ordinal, std::chrono::milliseconds poll,
+                         const std::function<void(uint32_t)>& on_wait) {
+  if (Covers(ordinal)) return;
+  using Clock = std::chrono::steady_clock;
+  auto last_report = Clock::now();
+  if (on_wait) on_wait(ordinal);
+  while (true) {
+    Rescan();
+    if (Covers(ordinal)) return;
+    std::this_thread::sleep_for(poll);
+    const auto now = Clock::now();
+    if (on_wait && now - last_report >= std::chrono::seconds(10)) {
+      last_report = now;
+      on_wait(ordinal);
+    }
+  }
 }
 
 std::shared_ptr<const EvalShards::Shard> EvalShards::LoadShard(
-    size_t shard_index) const {
-  const ShardInfo& info = shards_[shard_index];
+    const ShardInfo& info) const {
   std::ifstream in(info.path, std::ios::binary | std::ios::ate);
   if (!in) throw std::runtime_error("Cannot open " + info.path);
   const std::streamsize size = in.tellg();
@@ -240,15 +325,15 @@ std::shared_ptr<const EvalShards::Shard> EvalShards::LoadShard(
 }
 
 std::shared_ptr<const EvalShards::Shard> EvalShards::GetShard(
-    size_t shard_index) {
+    const ShardInfo& info) {
   // A shard is loaded while the lock is held, so threads that need the same
   // shard wait for it instead of reading the file again.
   std::lock_guard<std::mutex> lock(cache_mutex_);
   for (const auto& entry : cache_) {
-    if (entry.first == shard_index) return entry.second;
+    if (entry.first == info.first_game) return entry.second;
   }
-  std::shared_ptr<const Shard> shard = LoadShard(shard_index);
-  cache_.emplace_back(shard_index, shard);
+  std::shared_ptr<const Shard> shard = LoadShard(info);
+  cache_.emplace_back(info.first_game, shard);
   if (cache_.size() > kCachedShards) cache_.pop_front();
   return shard;
 }
@@ -256,14 +341,18 @@ std::shared_ptr<const EvalShards::Shard> EvalShards::GetShard(
 std::shared_ptr<const EvalShards::Shard> EvalShards::Find(
     uint32_t ordinal, const GameRef** ref) {
   *ref = nullptr;
-  // The shard with the largest first_game that is not after the ordinal.
-  auto it = std::upper_bound(shards_.begin(), shards_.end(), ordinal,
-                             [](uint32_t value, const ShardInfo& shard) {
-                               return value < shard.first_game;
-                             });
-  if (it == shards_.begin()) return nullptr;
-  const size_t shard_index = static_cast<size_t>(it - shards_.begin()) - 1;
-  std::shared_ptr<const Shard> shard = GetShard(shard_index);
+  ShardInfo info;
+  {
+    // The shard with the largest first_game that is not after the ordinal.
+    std::shared_lock<std::shared_mutex> lock(shards_mutex_);
+    auto it = std::upper_bound(shards_.begin(), shards_.end(), ordinal,
+                               [](uint32_t value, const ShardInfo& shard) {
+                                 return value < shard.first_game;
+                               });
+    if (it == shards_.begin()) return nullptr;
+    info = *(it - 1);
+  }
+  std::shared_ptr<const Shard> shard = GetShard(info);
   auto found = shard->games.find(ordinal);
   if (found != shard->games.end()) *ref = &found->second;
   return shard;

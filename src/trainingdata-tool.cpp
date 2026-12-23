@@ -8,6 +8,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -20,6 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -43,7 +45,13 @@ inline bool file_exists(const std::string &name) {
 struct EvalSettings {
   EvalShards *shards = nullptr;  // null when -eval is not used
   float alpha = 0.5f;
+  // With -follow the labelling stage may still be running: before a game is
+  // converted, wait until the shard that holds its labels is finished.
+  bool follow = false;
 };
+
+// How often -follow looks for new shards while it waits for one.
+constexpr std::chrono::milliseconds kFollowPoll(2000);
 
 std::string format_eval_stats(const EvalShards &shards) {
   const EvalStats stats = shards.stats();
@@ -143,13 +151,19 @@ class JobQueue {
 // does not depend on the number of threads or on which worker finishes first.
 // With one thread everything happens on the calling thread.
 //
+// Games in a directory that an earlier run finished are read but not converted
+// again.
+//
 // @first_file_index is the number of games read from earlier input files.
-// Returns the number of games read from this file.
+// Returns the number of games read from this file, @skipped_games of them
+// without work.
 size_t convert_games(const std::string &pgn_file_name, Options options,
                      TrainingDataWriter &writer, const EvalSettings &eval,
-                     ReportSink &sink, size_t threads, size_t first_file_index) {
+                     ReportSink &sink, size_t threads, size_t first_file_index,
+                     size_t *skipped_games) {
   const auto start_time = std::chrono::steady_clock::now();
   std::atomic<size_t> finished{0};
+  std::atomic<size_t> skipped{0};
   std::atomic<size_t> without_positions{0};
   std::atomic<size_t> cut_short{0};
 
@@ -167,6 +181,7 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
     if (!writer.WriteGame(first_file_index + job.id, chunks)) {
       ++without_positions;
     }
+    writer.GameDone(first_file_index + job.id);
     ++finished;
   };
 
@@ -177,7 +192,8 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
       eval.shards ? std::function<std::string()>([&eval] {
         return format_eval_stats(*eval.shards);
       })
-                      : nullptr);
+                  : nullptr,
+      &skipped);
 
   JobQueue queue(threads * 16);
   std::mutex error_mutex;
@@ -213,7 +229,26 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
   try {
     while (pgn_next_game(pgn) &&
            static_cast<int64_t>(game_count) < max_games_to_convert) {
+      // The game has to be read even when it is skipped: reading its moves is
+      // what moves the PGN reader on to the next game.
       GameJob job{game_count, PGNGame(pgn)};
+      if (writer.IsFinished(first_file_index + game_count)) {
+        ++skipped;
+        game_count++;
+        continue;
+      }
+      if (eval.follow) {
+        // The reader waits here while the workers finish what is queued.
+        eval.shards->WaitFor(
+            static_cast<uint32_t>(job.id), kFollowPoll, [&](uint32_t ordinal) {
+              const uint32_t per_shard = eval.shards->shard_games();
+              char name[32];
+              std::snprintf(name, sizeof(name), "eval_%09u.bin",
+                            ordinal / per_shard * per_shard);
+              sink.Line("Waiting for " + std::string(name) + " (game " +
+                        std::to_string(ordinal) + ") from the labelling stage.");
+            });
+      }
       if (threads > 1) {
         if (!queue.Push(std::move(job))) break;  // a worker failed
       } else {
@@ -235,15 +270,22 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
   const double seconds = std::chrono::duration<double>(
                              std::chrono::steady_clock::now() - start_time)
                              .count();
+  *skipped_games = skipped;
+  const size_t converted = game_count - skipped;
   std::ostringstream summary;
-  summary << "Finished writing " << game_count << " games";
-  if (seconds > 0.0 && game_count > 0) {
+  summary << "Finished writing " << converted << " games";
+  if (seconds > 0.0 && converted > 0) {
     summary << " in " << static_cast<int>(seconds + 0.5) << " s ("
-            << static_cast<int>(game_count / seconds) << " games/s, "
+            << static_cast<int>(converted / seconds) << " games/s, "
             << threads << (threads == 1 ? " thread" : " threads") << ")";
   }
   summary << ".";
   sink.Line(summary.str());
+  if (skipped > 0) {
+    sink.Line(std::to_string(skipped.load()) +
+              " more games were already in finished directories from an "
+              "earlier run and were not converted again.");
+  }
   if (without_positions > 0) {
     sink.Line(std::to_string(without_positions) +
               " of them had no positions and got no file, so their numbers "
@@ -290,7 +332,10 @@ void print_usage(std::ostream &out) {
   out << "Usage: trainingdata-tool [options] games.pgn [more.pgn ...]\n"
          "\n"
          "Converts PGN games to lc0 V6 training data, one gzip file per game in\n"
-         "supervised-<n>/ in the current directory.\n"
+         "supervised-<n>/ in the current directory. A directory is written as\n"
+         "supervised-<n>.tmp and renamed when it is complete, so running the same\n"
+         "command again in the same folder carries on after the last complete\n"
+         "directory.\n"
          "\n"
          "Options:\n"
          "  -eval <folder>           Merge engine labels from the eval_*.bin shards in\n"
@@ -298,6 +343,10 @@ void print_usage(std::ostream &out) {
          "                           the shards were made from.\n"
          "  -eval-alpha <0 to 1>     Weight of the played move in the policy target\n"
          "                           with -eval (default 0.5).\n"
+         "  -follow                  With -eval: the labelling stage may still be\n"
+         "                           running. Convert each game when the shard that\n"
+         "                           holds its labels is finished, and wait for it\n"
+         "                           when it is not.\n"
          "  -threads <1 to 256>      Worker threads (default: all hardware threads).\n"
          "  -error-log <file>        Where to list games cut short by a bad move\n"
          "                           (default convert_errors.log).\n"
@@ -322,6 +371,8 @@ int main(int argc, char *argv[]) {
   std::string eval_path;
   std::string error_log_path = kDefaultErrorLog;
   bool alpha_given = false;
+  bool follow = false;
+  bool max_games_given = false;
   size_t threads = std::max(1u, std::thread::hardware_concurrency());
   for (int idx = 1; idx < argc; ++idx) {
     if (is_help_option(argv[idx])) {
@@ -363,6 +414,7 @@ int main(int argc, char *argv[]) {
         return 1;
       }
       max_games_to_convert = static_cast<int64_t>(number);
+      max_games_given = true;
       std::cout << "Max games to convert set to: " << max_games_to_convert
                 << std::endl;
       std::cout << "Note: -max-games-to-convert is a legacy option; the tool "
@@ -385,6 +437,8 @@ int main(int argc, char *argv[]) {
       const char *value = option_value(argc, argv, idx);
       if (!value) return 1;
       eval_path = value;
+    } else if (0 == std::strcmp("-follow", arg)) {
+      follow = true;
     } else if (0 == std::strcmp("-eval-alpha", arg)) {
       const char *value = option_value(argc, argv, idx);
       if (!value) return 1;
@@ -437,16 +491,29 @@ int main(int argc, char *argv[]) {
       return 1;
     }
     try {
-      owned_shards = std::make_unique<EvalShards>(eval_path);
+      owned_shards = std::make_unique<EvalShards>(eval_path, follow);
     } catch (const std::exception &e) {
       std::cerr << e.what() << std::endl;
       return 1;
     }
+    if (follow && owned_shards->shard_games() == 0) {
+      std::cerr << "-follow needs manifest.json with \"shard_games\" in '"
+                << eval_path
+                << "'; the labelling stage writes it when it starts."
+                << std::endl;
+      return 1;
+    }
     eval.shards = owned_shards.get();
+    eval.follow = follow;
     std::cout << "Eval labels: " << owned_shards->shard_count() << " shards in '"
-              << eval_path << "', alpha " << eval.alpha << std::endl;
+              << eval_path << "', alpha " << eval.alpha
+              << (follow ? ", following the labelling stage" : "")
+              << std::endl;
   } else if (alpha_given) {
     std::cerr << "-eval-alpha needs -eval." << std::endl;
+    return 1;
+  } else if (follow) {
+    std::cerr << "-follow needs -eval." << std::endl;
     return 1;
   }
 
@@ -460,6 +527,49 @@ int main(int argc, char *argv[]) {
   // One writer for every input file, and file numbers keep counting up instead
   // of restarting at game_000000.gz for each PGN.
   TrainingDataWriter writer(max_files_per_directory);
+  {
+    // Everything that changes what the files hold, so that a folder is only
+    // carried on with the same settings.
+    std::ostringstream settings;
+    settings << "files-per-dir " << max_files_per_directory << "\n"
+             << "lichess-mode " << (options.lichess_mode ? 1 : 0) << "\n"
+             << "max-games-to-convert ";
+    if (max_games_given) {
+      settings << max_games_to_convert;
+    } else {
+      settings << "none";
+    }
+    settings << "\n";
+    if (eval.shards) {
+      settings << "eval-alpha " << eval.alpha << "\n";
+    } else {
+      settings << "eval-alpha none\n";
+    }
+    for (const std::string &input : inputs) {
+      std::error_code size_error;
+      const auto size = std::filesystem::file_size(input, size_error);
+      settings << "input " << std::filesystem::path(input).filename().string()
+               << " " << (size_error ? 0 : static_cast<uint64_t>(size)) << "\n";
+    }
+    const TrainingDataWriter::PrepareResult prepared =
+        writer.Prepare(settings.str());
+    if (!prepared.error.empty()) {
+      std::cerr << prepared.error << std::endl;
+      return 1;
+    }
+    if (prepared.finished > 0 || prepared.removed > 0) {
+      std::cout << "Carrying on: " << prepared.finished
+                << " finished directories found";
+      if (prepared.finished > 0) {
+        std::cout << " (" << prepared.first_finished << " to "
+                  << prepared.last_finished << ")";
+      }
+      std::cout << ", " << prepared.removed
+                << " unfinished removed. Games in finished directories are not "
+                   "converted again."
+                << std::endl;
+    }
+  }
   std::unique_ptr<ReportSink> sink;
   try {
     sink = std::make_unique<ReportSink>(error_log_path);
@@ -470,19 +580,26 @@ int main(int argc, char *argv[]) {
   std::cout << "Games cut short by a bad move are listed here and in '"
             << error_log_path << "'." << std::endl;
   size_t games_before = 0;
+  size_t games_converted = 0;
   try {
     for (const std::string &input : inputs) {
       if (options.verbose) {
         std::cout << "Opening \'" << input << "\'" << std::endl;
       }
-      games_before += convert_games(input, options, writer, eval, *sink,
-                                    threads, games_before);
+      size_t skipped = 0;
+      const size_t games = convert_games(input, options, writer, eval, *sink,
+                                         threads, games_before, &skipped);
+      games_before += games;
+      games_converted += games - skipped;
     }
+    writer.Finish();
   } catch (const std::exception &e) {
     std::cerr << e.what() << std::endl;
     return 1;
   }
-  if (eval.shards && eval.shards->stats().games_applied == 0) {
+  // A run that found everything finished converted nothing, and that is fine.
+  if (eval.shards && games_converted > 0 &&
+      eval.shards->stats().games_applied == 0) {
     std::cerr << "No game got eval labels. Were the shards made from this PGN?"
               << std::endl;
     return 2;

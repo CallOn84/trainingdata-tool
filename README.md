@@ -38,14 +38,20 @@ Pass the PGN input file and the tool writes V6 training data, the format lc0 sel
 trainingdata-tool 2008_SCT_LadiesOpen.pgn
 ```
 
+## Stopping and carrying on
+Each output directory is written as `supervised-<n>.tmp` and renamed to `supervised-<n>` only when all its games are done and the data has been flushed to disk. If the run is cut off (shutdown, crash, Ctrl+C), run the same command again in the same folder. The tool deletes the unfinished `.tmp` directories, reads the finished ones, skips their games and converts the rest. Only the directories that were still open are redone. The tool still reads through the skipped games of the PGN to find the place to carry on, which is much faster than converting them.
+
+The settings of the first run are saved in `supervised-run.txt`: `-files-per-dir`, `-lichess-mode`, `-max-games-to-convert`, `-eval-alpha`, and the name and size of each input PGN. If you run again with other settings in a folder that has finished directories, the tool prints the difference and stops, because the directories would not match. To start over, use an empty folder. Finished directories without a `supervised-run.txt` (made by an older version) are refused for the same reason.
+
 Without an engine, each position gets a one-hot policy on the move that was played. The value targets (`root_q`, `best_q`, `played_q` and their `_d` fields) are 0, except in lichess mode.
 
 Options:
- - `-eval <folder>`: Merge engine labels from the `eval_*.bin` shards in this folder (see "Eval labels" below). Cannot be combined with `-lichess-mode`, and needs exactly one input PGN, the one the shards were made from. For now the folder must hold finished shards; running a model from a file is not built yet.
+ - `-eval <folder>`: Merge engine labels from the `eval_*.bin` shards in this folder (see "Eval labels" below). Cannot be combined with `-lichess-mode`, and needs exactly one input PGN, the one the shards were made from. Without `-follow` the folder must already hold the shards for the games you convert; running a model from a file is not built yet.
+ - `-follow`: Only with `-eval`. The labelling stage may still be running. The tool converts each game as soon as the shard that holds its labels is finished, and waits when it is not (a "Waiting for eval_..." line shows which shard). It ends when the PGN ends. Press Ctrl+C at any time and run the same command again to carry on. The shards must come from the same PGN, and the folder needs a `manifest.json` that states the games per shard (the labelling stage writes it).
  - `-eval-alpha <number from 0 to 1>`: Weight of the move that was played in the policy target, default 0.5. The policy is `alpha * one-hot(played move) + (1 - alpha) * eval distribution`. With 1 the policy stays one-hot.
  - `-threads <integer number>`: Number of worker threads, from 1 to 256. Default: the number of hardware threads. One thread reads the PGN and the workers build the chunks, add the eval labels and write the files, so the output is identical whatever the number. Verbose mode always runs on one thread.
  - `-error-log <file>`: Where to list the games that were cut short by a bad move. Default `convert_errors.log` in the current directory. The file is emptied at the start of every run.
- - `-files-per-dir <integer number>`: Max games to store in a single directory. When that number is reached a new directory is created, to avoid stressing the file system. Default 10000.
+ - `-files-per-dir <integer number>`: Games per output directory: the directory for games 0 to 9999 is `supervised-0`, and so on. This is also the unit of resume (see "Stopping and carrying on"). Default 10000.
  - `-v`: Verbose mode.
  - `-h`, `-help`, `--help`: Print the options and exit.
 
