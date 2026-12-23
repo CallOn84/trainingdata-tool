@@ -18,10 +18,12 @@
 #   -Dnative_arch=false and -march=x86-64-v3   no -march=native (needs AVX2, so any CPU from Haswell and Zen onwards)
 #   -Dnative_cuda=false                        nvcc's default fat binary (sm_50 to sm_120) instead of "this GPU only",
 #                                              because the build machine has no GPU. It includes Blackwell (RTX 50).
-# The CUDA runtime and cuBLAS are linked dynamically, not bundled. The machine that runs the module needs
-# libcudart.so.12 and libcublas.so.12 on LD_LIBRARY_PATH (CUDA toolkit 12.x) and an NVIDIA driver.
+# The CUDA runtime and cuBLAS are linked dynamically. On Linux the machine that runs the module needs libcudart.so.12
+# and libcublas.so.12 on LD_LIBRARY_PATH (CUDA toolkit 12.x) and an NVIDIA driver.
 #
-# Linux only (x86-64, built on Ubuntu 24.04, so it needs glibc 2.39 or newer: Ubuntu 24.04 and WSL2 with Ubuntu 24.04).
+# Linux (x86-64, built on Ubuntu 24.04, so it needs glibc 2.39 or newer: Ubuntu 24.04 and WSL2 with Ubuntu 24.04) and
+# Windows (x86-64, MSVC). On Windows the CUDA runtime and cuBLAS DLLs are shipped with the module, so only the NVIDIA driver
+# is needed there.
 # Scheduled and manually started runs only work from the default branch of the repository, so this file has to be there.
 
 name: lc0-bindings
@@ -61,6 +63,8 @@ env:
   CUDA_VERSION: "12-9"
   CUDA_DIR: /usr/local/cuda-12.9
   # A small net (1.3 MB) for the check that runs the adapter on the new module.
+  # NVIDIA's network installer; it downloads only the parts that are asked for.
+  CUDA_WINDOWS_INSTALLER: https://developer.download.nvidia.com/compute/cuda/12.9.0/network_installers/cuda_12.9.0_windows_network.exe
   CHECK_NET: https://raw.githubusercontent.com/CSSLab/maia-chess/master/maia_weights/maia-1100.pb.gz
 
 jobs:
@@ -106,8 +110,8 @@ jobs:
           echo "pythons=$pythons" >> "$GITHUB_OUTPUT"
           echo "lc0 tag: $tag, publish: $publish, pythons: $pythons"
 
-  build:
-    name: Build for Python ${{ matrix.python }}
+  build-linux:
+    name: Linux, Python ${{ matrix.python }}
     needs: resolve
     if: needs.resolve.outputs.publish != 'skip'
     runs-on: ubuntu-24.04
@@ -126,7 +130,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - run: python -m pip install meson ninja python-chess numpy
+      - run: python -m pip install meson ninja python-chess numpy pybind11
 
       # lc0 keeps its protobuf definitions in a submodule (libs/lczero-common), so the clone has to take submodules.
       - name: Get the official lc0 source
@@ -227,13 +231,164 @@ jobs:
 
       - uses: actions/upload-artifact@v6
         with:
-          name: lc0-bindings-${{ env.TAG }}-py${{ matrix.python }}
+          name: lc0-bindings-${{ env.TAG }}-linux-py${{ matrix.python }}
           path: dist/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows, Python ${{ matrix.python }}
+    needs: resolve
+    if: needs.resolve.outputs.publish != 'skip'
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(needs.resolve.outputs.pythons) }}
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Keep line endings as they are.
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v5
+        with:
+          path: tool
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - run: python -m pip install meson ninja python-chess numpy pybind11
+
+      # Windows has no python3.exe, and meson then falls back to the py launcher, which picks the newest Python
+      # installed on the runner instead of the one set up for this job. A python3.exe next to python.exe fixes that.
+      - name: Make meson use this job's Python
+        run: |
+          set -euo pipefail
+          dir=$(dirname "$(python -c 'import sys; print(sys.executable)')")
+          cp "$dir/python.exe" "$dir/python3.exe"
+          python3 --version
+
+      - name: Get the official lc0 source
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$TAG" --recurse-submodules --shallow-submodules "$LC0_REPO" lc0
+          git -C lc0 log -1 --oneline
+
+      # Only the parts the build needs: the compiler, the runtime, cuBLAS and the Visual Studio integration.
+      - name: Install the CUDA toolkit (build only, the runner has no GPU)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o cuda-installer.exe "$CUDA_WINDOWS_INSTALLER"
+          ./cuda-installer.exe -s nvcc_12.9 cudart_12.9 cublas_12.9 cublas_dev_12.9 visual_studio_integration_12.9
+          cuda="C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9"
+          ls "$cuda" "$cuda/bin"
+          echo "CUDA_HOME=$cuda" >> "$GITHUB_ENV"
+          echo "$cuda/bin" >> "$GITHUB_PATH"
+
+      # --vsenv puts the Visual Studio compiler on the path. No native_arch, no native_cuda and no LTO: see the header.
+      # zlib is linked statically, otherwise lc0's build makes a z.dll that would have to travel with the module.
+      # The Eigen backend (header-only) gives lc0 a CPU backend for the check below.
+      - name: Configure
+        working-directory: lc0
+        run: |
+          set -euo pipefail
+          meson setup build --vsenv \
+            --buildtype release \
+            -Db_lto=false \
+            -Dpython_bindings=true \
+            -Dnative_cuda=false \
+            -Dplain_cuda=true \
+            -Dcudnn=false \
+            -Dcudnn_libdirs="$CUDA_HOME/lib/x64" \
+            -Dcudnn_include="$CUDA_HOME/include" \
+            -Dcpp_args=/arch:AVX2 \
+            -Dzlib:default_library=static \
+            -Ddx=false -Dopencl=false \
+            -Dopenblas=false -Dmkl=false -Ddnnl=false \
+            -Dgtest=false
+
+      - name: Build the module
+        working-directory: lc0
+        run: |
+          set -euo pipefail
+          ext=$(python -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))")
+          meson compile -C build "backends$ext"
+          ls -l build/backends*.pyd
+          # lc0's build picks "python3" and not the python of this job; a module for another Python would be packaged
+          # under the wrong name, so check that the one built is for the job's Python.
+          test -f "build/backends$ext" || { echo "::error::no backends$ext was built; lc0 used another Python"; exit 1; }
+
+      # The CUDA runtime and cuBLAS DLLs go next to the module, so a Windows machine needs only the NVIDIA driver, not
+      # the CUDA toolkit. (Python looks for a module's DLLs in the module's own folder, not on PATH.)
+      - name: Put the module and the CUDA DLLs in a lczero folder
+        run: |
+          set -euo pipefail
+          mkdir -p stage/lczero dist
+          touch stage/lczero/__init__.py
+          cp lc0/build/backends*.pyd stage/lczero/
+          for dll in cudart64_12.dll cublas64_12.dll cublasLt64_12.dll; do
+            found=$(find "$CUDA_HOME" -name "$dll" | head -n 1)
+            if [ -z "$found" ]; then echo "::error::$dll not found in the CUDA toolkit"; exit 1; fi
+            cp "$found" stage/lczero/
+          done
+          ls -l stage/lczero
+          cp stage/lczero/backends*.pyd dist/
+          # The DLLs are the same for every Python version, so one job uploads them.
+          if [ "${{ matrix.python }}" = "3.12" ]; then
+            mkdir -p dlls
+            cp stage/lczero/*.dll dlls/
+          fi
+
+      - name: Check that CUDA is built in and the adapter runs
+        env:
+          STAGE: ${{ github.workspace }}\stage
+          TOOL: ${{ github.workspace }}\tool
+        run: |
+          set -euo pipefail
+          curl -fsSL -o check-net.pb.gz "$CHECK_NET"
+          # The module must name the CUDA libraries. Without them in the build, no CUDA backend exists.
+          python -I - <<'PY'
+          import re, sys, os
+          data = open([os.path.join(os.environ["STAGE"], "lczero", f) for f in os.listdir(os.path.join(os.environ["STAGE"], "lczero")) if f.endswith(".pyd")][0], "rb").read()
+          names = set(m.decode().lower() for m in re.findall(rb"(?i)(cudart64_\d+\.dll|cublas64_\d+\.dll)", data))
+          print("CUDA libraries the module names:", sorted(names))
+          if len(names) != 2:
+              sys.exit("the module does not name both cudart and cublas, so the CUDA backend was left out of the build")
+          PY
+          # The runner has no GPU, so the adapter runs on lc0's Eigen backend.
+          python -I - <<'PY'
+          import os, sys
+          sys.path[:0] = [os.environ["STAGE"], os.path.join(os.environ["TOOL"], "evallabel")]
+          from lczero import backends
+          names = backends.Backend.available_backends()
+          print("backends:", names)
+          if "cuda-fp16" not in names:
+              print("::warning::cuda-fp16 is not in the backend list of this build")
+          from evallabel.adapters.lc0_bindings import Lc0BindingsAdapter
+          adapter = Lc0BindingsAdapter("check-net.pb.gz", backend="eigen")
+          print(adapter.identity())
+          PY
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: lc0-bindings-${{ env.TAG }}-windows-py${{ matrix.python }}
+          path: dist/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v6
+        if: matrix.python == '3.12'
+        with:
+          name: lc0-bindings-${{ env.TAG }}-windows-dlls
+          path: dlls/*
           if-no-files-found: error
 
   release:
     name: Publish the release
-    needs: [resolve, build]
+    needs: [resolve, build-linux, build-windows]
     if: needs.resolve.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -252,22 +407,30 @@ jobs:
       - name: Collect the files
         run: |
           set -euo pipefail
-          mkdir -p dist lczero
-          touch lczero/__init__.py
-          cp modules/backends.*.so lczero/
-          ls -l lczero
-          archive="lc0-bindings-$TAG-linux-x86_64.tar.gz"
-          tar --owner=0 --group=0 -czf "dist/$archive" lczero
+          ls -l modules
+          mkdir -p dist linux/lczero windows/lczero
+          touch linux/lczero/__init__.py windows/lczero/__init__.py
+          cp modules/backends*.so linux/lczero/
+          cp modules/backends*.pyd modules/*.dll windows/lczero/
+          linux="lc0-bindings-$TAG-linux-x86_64.tar.gz"
+          windows="lc0-bindings-$TAG-windows-x86_64.zip"
+          tar --owner=0 --group=0 -C linux -czf "dist/$linux" lczero
+          (cd windows && zip -qr "../dist/$windows" lczero)
           curl -fsSL -o dist/lc0-COPYING.txt "https://raw.githubusercontent.com/LeelaChessZero/lc0/$TAG/COPYING"
-          (cd dist && sha256sum "$archive" > sha256sums.txt && cat sha256sums.txt)
+          (cd dist && sha256sum "$linux" "$windows" > sha256sums.txt && cat sha256sums.txt)
 
       - name: Write the release notes
         run: |
           cat > notes.md <<EOF
-          The Python bindings of lc0 ${TAG} (the \`lczero\` module), for the \`lc0-bindings\` adapter of evallabel (trainingdata-tool). They are not part of lc0's own releases.
+          The Python bindings of lc0 ${TAG} (the \`lczero\` module), for the \`lc0-bindings\` adapter of evallabel (trainingdata-tool). They are not part of lc0's own releases. The CUDA backends are built in, for Python 3.10, 3.11, 3.12, 3.13 and 3.14. The build needs a CPU with AVX2 (Intel Haswell and later, AMD Zen and later) and an NVIDIA driver.
 
-          Linux x86-64, built on Ubuntu 24.04 (glibc 2.39 or newer), for Python 3.10, 3.11, 3.12, 3.13 and 3.14. The CUDA backends are built in. The machine that runs them needs an NVIDIA driver and the CUDA 12 runtime libraries (\`libcudart.so.12\`, \`libcublas.so.12\`). The build needs AVX2 (Intel Haswell and later, AMD Zen and later).
+          **Windows** (\`lc0-bindings-${TAG}-windows-x86_64.zip\`): the CUDA runtime and cuBLAS DLLs are inside the zip, so the CUDA toolkit is not needed. Unzip it, then in PowerShell:
+          \`\`\`
+          \$env:PYTHONPATH = "C:\\path\\to\\unzipped\\folder"   # the folder that CONTAINS lczero
+          python -m evallabel.cli label --pgn games.pgn --out labels --adapter lc0-bindings --weights net.pb.gz
+          \`\`\`
 
+          **Linux** (\`lc0-bindings-${TAG}-linux-x86_64.tar.gz\`): built on Ubuntu 24.04, so it needs glibc 2.39 or newer. It needs the CUDA 12 runtime libraries (\`libcudart.so.12\`, \`libcublas.so.12\`) on \`LD_LIBRARY_PATH\`.
           \`\`\`
           mkdir -p ~/lc0mod && tar -xzf lc0-bindings-${TAG}-linux-x86_64.tar.gz -C ~/lc0mod
           export PYTHONPATH=\$HOME/lc0mod
@@ -275,7 +438,7 @@ jobs:
           python -m evallabel.cli label --pgn games.pgn --out labels --adapter lc0-bindings --weights net.pb.gz
           \`\`\`
 
-          Source (GPL-3.0 with the lc0 CUDA exception): the official lc0 source at tag \`${TAG}\` (https://github.com/LeelaChessZero/lc0/tree/${TAG}), unmodified, built with the settings in \`.github/workflows/lc0-bindings.yml\` of this repository (commit ${GITHUB_SHA}). lc0's licence text is attached as \`lc0-COPYING.txt\`. The checksum is in \`sha256sums.txt\`.
+          Source (GPL-3.0 with the lc0 CUDA exception): the official lc0 source at tag \`${TAG}\` (https://github.com/LeelaChessZero/lc0/tree/${TAG}), unmodified, built with the settings in \`.github/workflows/lc0-bindings.yml\` of this repository (commit ${GITHUB_SHA}). lc0's licence text is attached as \`lc0-COPYING.txt\`. The NVIDIA DLLs in the Windows zip are redistributed under the CUDA Toolkit licence agreement (Attachment A lists them as redistributable). Checksums are in \`sha256sums.txt\`.
           EOF
           cat notes.md
 
@@ -292,7 +455,7 @@ jobs:
 
   notify:
     name: Open an issue when the weekly build fails
-    needs: [resolve, build]
+    needs: [resolve, build-linux, build-windows]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     permissions:
