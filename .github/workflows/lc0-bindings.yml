@@ -263,14 +263,20 @@ jobs:
 
       - run: python -m pip install meson ninja python-chess numpy pybind11
 
-      # Windows has no python3.exe, and meson then falls back to the py launcher, which picks the newest Python
-      # installed on the runner instead of the one set up for this job. A python3.exe next to python.exe fixes that.
+      # Without a python3.exe, meson falls back to the py launcher, which picks the newest Python installed on the
+      # machine instead of the one set up for this job. Python from actions/setup-python already has a python3.exe;
+      # a venv or another install may not, so one is added next to python.exe when it is missing. Either way the step
+      # fails if `python3` is not the same interpreter as `python`.
       - name: Make meson use this job's Python
         run: |
           set -euo pipefail
           dir=$(dirname "$(python -c 'import sys; print(sys.executable)')")
-          cp "$dir/python.exe" "$dir/python3.exe"
-          python3 --version
+          if [ ! -e "$dir/python3.exe" ]; then cp "$dir/python.exe" "$dir/python3.exe"; fi
+          want=$(python -c 'import sys; print(sys.version)')
+          have=$(python3 -c 'import sys; print(sys.version)')
+          echo "python:  $want"
+          echo "python3: $have"
+          test "$want" = "$have"
 
       - name: Get the official lc0 source
         run: |
