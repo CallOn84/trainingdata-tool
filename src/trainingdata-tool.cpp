@@ -30,9 +30,10 @@
 #include "EvalShards.h"
 #include "TrainingDataWriter.h"
 
-size_t max_files_per_directory = 10000;
-// No limit unless -max-games-to-convert is given. It is a cap, never a target.
-int64_t max_games_to_convert = std::numeric_limits<int64_t>::max();
+constexpr size_t kDefaultFilesPerDir = 10000;
+// With no -max-games-to-convert the limit is this, which no input reaches. It
+// is a cap, never a target.
+constexpr int64_t kNoGameLimit = std::numeric_limits<int64_t>::max();
 // How often a progress line is printed. Fixed, not an option.
 constexpr std::chrono::milliseconds kProgressInterval(10000);
 const char *kDefaultErrorLog = "convert_errors.log";
@@ -155,12 +156,12 @@ class JobQueue {
 // again.
 //
 // @first_file_index is the number of games read from earlier input files.
-// Returns the number of games read from this file, @skipped_games of them
-// without work.
+// At most @max_games games are read from the file. Returns the number of games
+// read from this file, @skipped_games of them without work.
 size_t convert_games(const std::string &pgn_file_name, Options options,
                      TrainingDataWriter &writer, const EvalSettings &eval,
                      ReportSink &sink, size_t threads, size_t first_file_index,
-                     size_t *skipped_games) {
+                     int64_t max_games, size_t *skipped_games) {
   const auto start_time = std::chrono::steady_clock::now();
   std::atomic<size_t> finished{0};
   std::atomic<size_t> skipped{0};
@@ -187,8 +188,7 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
 
   // Prints a progress line every few seconds, until the function ends.
   ProgressMonitor monitor(
-      sink, pgn_file_name, finished, max_games_to_convert,
-      kProgressInterval,
+      sink, pgn_file_name, finished, max_games, kProgressInterval,
       eval.shards ? std::function<std::string()>([&eval] {
         return format_eval_stats(*eval.shards);
       })
@@ -228,7 +228,7 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
   pgn_open(pgn, pgn_file_name.c_str());
   try {
     while (pgn_next_game(pgn) &&
-           static_cast<int64_t>(game_count) < max_games_to_convert) {
+           static_cast<int64_t>(game_count) < max_games) {
       // The game has to be read even when it is skipped: reading its moves is
       // what moves the PGN reader on to the next game.
       GameJob job{game_count, PGNGame(pgn)};
@@ -368,11 +368,12 @@ int main(int argc, char *argv[]) {
   polyglot_init();
   Options options;
   EvalSettings eval;
+  size_t files_per_dir = kDefaultFilesPerDir;
+  int64_t max_games = kNoGameLimit;
   std::string eval_path;
   std::string error_log_path = kDefaultErrorLog;
   bool alpha_given = false;
   bool follow = false;
-  bool max_games_given = false;
   size_t threads = std::max(1u, std::thread::hardware_concurrency());
   for (int idx = 1; idx < argc; ++idx) {
     if (is_help_option(argv[idx])) {
@@ -401,8 +402,8 @@ int main(int argc, char *argv[]) {
                   << value << "'." << std::endl;
         return 1;
       }
-      max_files_per_directory = static_cast<size_t>(number);
-      std::cout << "Max files per directory set to: " << max_files_per_directory
+      files_per_dir = static_cast<size_t>(number);
+      std::cout << "Max files per directory set to: " << files_per_dir
                 << std::endl;
     } else if (0 == std::strcmp("-max-games-to-convert", arg)) {
       const char *value = option_value(argc, argv, idx);
@@ -413,10 +414,8 @@ int main(int argc, char *argv[]) {
                   << value << "'." << std::endl;
         return 1;
       }
-      max_games_to_convert = static_cast<int64_t>(number);
-      max_games_given = true;
-      std::cout << "Max games to convert set to: " << max_games_to_convert
-                << std::endl;
+      max_games = static_cast<int64_t>(number);
+      std::cout << "Max games to convert set to: " << max_games << std::endl;
       std::cout << "Note: -max-games-to-convert is a legacy option; the tool "
                    "normally converts every game."
                 << std::endl;
@@ -526,18 +525,18 @@ int main(int argc, char *argv[]) {
 
   // One writer for every input file, and file numbers keep counting up instead
   // of restarting at game_000000.gz for each PGN.
-  TrainingDataWriter writer(max_files_per_directory);
+  TrainingDataWriter writer(files_per_dir);
   {
     // Everything that changes what the files hold, so that a folder is only
     // carried on with the same settings.
     std::ostringstream settings;
-    settings << "files-per-dir " << max_files_per_directory << "\n"
+    settings << "files-per-dir " << files_per_dir << "\n"
              << "lichess-mode " << (options.lichess_mode ? 1 : 0) << "\n"
              << "max-games-to-convert ";
-    if (max_games_given) {
-      settings << max_games_to_convert;
-    } else {
+    if (max_games == kNoGameLimit) {
       settings << "none";
+    } else {
+      settings << max_games;
     }
     settings << "\n";
     if (eval.shards) {
@@ -588,7 +587,8 @@ int main(int argc, char *argv[]) {
       }
       size_t skipped = 0;
       const size_t games = convert_games(input, options, writer, eval, *sink,
-                                         threads, games_before, &skipped);
+                                         threads, games_before, max_games,
+                                         &skipped);
       games_before += games;
       games_converted += games - skipped;
     }
