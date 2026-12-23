@@ -1,21 +1,25 @@
 """lc0 adapter through lc0's Python bindings (`lczero.backends`): the network's own policy and value, in batches.
 
-The same labels as the `lc0` adapter (one node, no search: the net's policy and value), without the UCI round trips.
-The `lc0` adapter measured at most 407 positions per second on an RTX 3070 with 8 processes; this one hands the GPU
-256 positions at a time.
+One node per position, no search: the net's policy and value, with 256 positions handed to the GPU per call. (An earlier
+adapter ran the lc0 executable over UCI, one round trip per position, and reached at most 407 positions per second on an
+RTX 3070 with 8 processes; it was removed.)
 
-The bindings are not part of the lc0 releases. Build lc0 with `-Dpython_bindings=true` (meson) and put the
-resulting `lczero/` folder, which holds `backends.*.so` (or `.pyd`) and an empty `__init__.py`, on `PYTHONPATH`.
+The bindings are not part of the lc0 releases. The `lc0-bindings` GitHub workflow of this repository builds them from the
+official lc0 tag for Linux and Windows and publishes a `lczero/` folder (compiled module, empty `__init__.py`) to put on
+`PYTHONPATH`. To build them yourself, build lc0 with `-Dpython_bindings=true` (meson; newer lc0 also needs `pip install
+pybind11`).
+
+lc0 changed the bindings between v0.32 (`Backend.evaluate(*inputs)`, `Output.p_softmax(*indices)`) and v0.33 (both take a
+list). `_call` accepts either.
 
 Profile (fixed in this file):
 
 * Backend `cuda-fp16` by default (`--backend` changes it; `cuda` is float32). Backend options
-  `policy_head=vanilla,value_head=winner,max_batch=256`, the same heads the lc0 adapter reads through `lc0.config`.
+  `policy_head=vanilla,value_head=winner,max_batch=256`, the heads of an ordinary lc0 net.
 * Policy: softmax over the legal moves' logits at temperature 1 (`Output.p_softmax`), as lc0's `PolicyTemperature 1.0`.
 * Value: `Output.q()` and `Output.d()` from the raw network output, `w = (1 - d + q) / 2`, `l = (1 - d - q) / 2`.
-  lc0 over UCI prints a root value that it has adjusted slightly (root rms difference 0.0017); this is the
-  network's value as it is.
-* History: `GameState(oldest board, moves)`, the same history the lc0 adapter sends with `position fen ... moves ...`.
+  lc0 over UCI printed a root value adjusted slightly (root rms difference 0.0017); this is the network's value as it is.
+* History: `GameState(oldest board, moves)`, the history a UCI engine would get as `position fen ... moves ...`.
 * Elo is not used.
 
 Repeatability: float16 results depend a little on the batch size (policy rms 0.00025 between batch 1 and 256, the
@@ -24,7 +28,7 @@ padded with copies of its last position and the padding is dropped. The label of
 the driver's `--batch-size`, on its `--chunk-games`, or on where a resumed run starts. float32 (`--backend cuda`) is
 exactly batch independent.
 
-Moves are matched through the policy index (`moves.lc0_index`), the same classic-input assumption the lc0 adapter has;
+Moves are matched through the policy index (`moves.lc0_index`), which assumes the classic input format;
 a net whose input format canonicalises the board gives other indices and the adapter stops with a message.
 
 `Weights.blocks()` and `Weights.filters()` are never called: on a net with an attention body they crash the process.
@@ -52,8 +56,9 @@ def _import_backends():
         import lczero.backends as backends
     except ImportError as exc:
         raise EngineOutputError(
-            "cannot import lczero.backends (lc0's Python bindings). Build lc0 with `-Dpython_bindings=true` and put the "
-            "folder that holds lczero/backends.*.so on PYTHONPATH (and its CUDA libraries on LD_LIBRARY_PATH). "
+            "cannot import lczero.backends (lc0's Python bindings). Download the lc0-bindings release for your system from "
+            "the releases page of this repository (or build lc0 with `-Dpython_bindings=true`) and put the folder that "
+            "CONTAINS lczero/ on PYTHONPATH. On Linux the CUDA libraries must be on LD_LIBRARY_PATH. "
             f"Import error: {exc}") from exc
     return backends
 
@@ -78,6 +83,7 @@ class Lc0BindingsAdapter(EngineAdapter):
             self._backend = self._lczero.Backend(weights=self._weights, backend=backend, options=BACKEND_OPTIONS)
         except Exception as exc:
             raise EngineOutputError(f"lc0 could not start backend {backend!r} with options {BACKEND_OPTIONS!r}: {exc}") from exc
+        self._sequence_api = {}
         self._reset_timing()
         if selfcheck:
             self.selfcheck()
@@ -101,7 +107,7 @@ class Lc0BindingsAdapter(EngineAdapter):
         inputs = [s.as_input(backend) for s in states]
         inputs += [inputs[-1]] * (BATCH - len(inputs))     # padding: same batch size for every call
         t1 = time.perf_counter()
-        outputs = backend.evaluate(*inputs)
+        outputs = self._call("evaluate", backend.evaluate, inputs)
         t2 = time.perf_counter()
         result = [self._one(pos, state, outputs[i]) for i, (pos, state) in enumerate(zip(part, states))]
         t3 = time.perf_counter()
@@ -112,6 +118,17 @@ class Lc0BindingsAdapter(EngineAdapter):
         self._calls += 1
         return result
 
+    def _call(self, name: str, function, items):
+        """Call an lc0 binding that takes a list of things. lc0 v0.33 (pybind11) takes the list itself; v0.32 takes the
+        things as separate arguments and has no docstring. The signature in the docstring says which this build wants.
+        A list is never tried on a build without that signature: the v0.32 bindings do not check their arguments and
+        can crash the process."""
+        mode = self._sequence_api.get(name)
+        if mode is None:
+            doc = getattr(function, "__doc__", None) or ""
+            mode = self._sequence_api[name] = any(t in doc for t in ("Sequence[", "list[", "List["))
+        return function(items) if mode else function(*items)
+
     def _one(self, pos: Position, state, output) -> Evaluation:
         board = pos.board
         indices = list(state.policy_indices())
@@ -121,7 +138,7 @@ class Lc0BindingsAdapter(EngineAdapter):
                 f"lc0's policy indices differ from the legal moves in {board.fen()} (lc0 has {len(indices)}, "
                 f"python-chess {len(by_index)}). The adapter assumes a net with the classic input format; a net that "
                 f"canonicalises the board gives other indices.")
-        probs = output.p_softmax(*indices)
+        probs = self._call("p_softmax", output.p_softmax, indices)
         total = sum(probs)
         policy: Optional[Dict[chess.Move, float]] = None
         if total > 0.0:

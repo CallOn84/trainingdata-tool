@@ -18,7 +18,8 @@ def logits_for(fen, indices):
 class FakeBackends:
     """Used as `module=` of Lc0BindingsAdapter."""
 
-    def __init__(self, index_shift=0):
+    def __init__(self, index_shift=0, api="v0.32"):
+        self.api = api                          # v0.32: evaluate(*inputs), p_softmax(*indices); v0.33: both take a list
         self.index_shift = index_shift          # a nonzero shift imitates a net with a canonicalising input format
         self.batches = []
         self.states = []
@@ -39,7 +40,15 @@ class FakeBackends:
             def d(self):
                 return self._d
 
-            def p_softmax(self, *indices):
+            def p_softmax(self, *args):
+                if outer.api == "v0.33":
+                    if len(args) != 1 or not isinstance(args[0], list):
+                        raise TypeError("p_softmax(): incompatible function arguments")
+                    indices = args[0]
+                else:
+                    if not all(isinstance(i, int) for i in args):
+                        raise TypeError("p_softmax(): incompatible function arguments")
+                    indices = args
                 logits = logits_for(self.fen, [i - outer.index_shift for i in indices])
                 top = max(logits)
                 weights = [math.exp(x - top) for x in logits]
@@ -67,7 +76,15 @@ class FakeBackends:
             def __init__(self, weights=None, backend=None, options=None):
                 outer.backend_args = (weights, backend, options)
 
-            def evaluate(self, *inputs):
+            def evaluate(self, *args):
+                if outer.api == "v0.33":
+                    if len(args) != 1 or not isinstance(args[0], list):
+                        raise TypeError("evaluate(): incompatible function arguments")
+                    inputs = args[0]
+                else:
+                    inputs = args
+                if not all(isinstance(i, Input) for i in inputs):
+                    raise SystemError("a list reached the v0.32 bindings, which crash on it")
                 outer.batches.append(len(inputs))
                 result = []
                 for inp in inputs:
@@ -78,4 +95,7 @@ class FakeBackends:
                     result.append(Output(fen, q, d))
                 return result
 
+        if api == "v0.33":      # pybind11 puts the signature in the docstring; the v0.32 bindings have none
+            Backend.evaluate.__doc__ = "evaluate(self: Backend, inputs: collections.abc.Sequence[Input]) -> list[Output]"
+            Output.p_softmax.__doc__ = "p_softmax(self: Output, samples: collections.abc.Sequence[int]) -> list[float]"
         self.Weights, self.Backend, self.GameState = Weights, Backend, GameState

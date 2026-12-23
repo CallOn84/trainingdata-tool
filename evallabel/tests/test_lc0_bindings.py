@@ -131,3 +131,14 @@ def test_labels_do_not_depend_on_the_driver_batch_size(tmp_path, weights):
     labelled = [g for n in names for g in read_shard(f"{a}/{n}")]
     assert len(labelled) == total - 1
     assert all(p.policy and p.root and p.played and p.best_idx is not None for g in labelled for p in g.plies)
+
+
+@pytest.mark.parametrize("api", ["v0.32", "v0.33"])
+def test_both_generations_of_the_lc0_bindings_give_the_same_labels(weights, api):
+    """lc0 v0.32 takes evaluate(*inputs) and p_softmax(*indices); v0.33 takes lists. The adapter accepts either."""
+    positions = random_positions(40, seed=9)
+    old, _ = make(weights, FakeBackends(api="v0.32"))
+    new, new_fake = make(weights, FakeBackends(api=api))
+    a, b = old.evaluate(positions), new.evaluate(positions)
+    assert [e.policy for e in a] == [e.policy for e in b] and [e.wdl for e in a] == [e.wdl for e in b]
+    assert set(new_fake.batches) == {BATCH}

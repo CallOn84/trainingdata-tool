@@ -23,9 +23,22 @@ The whole pipeline (game replay, labels, shards) on 259,865 Elite positions: 1 p
 about 13,000, 4 about 15,300, 6 about 17,300 (19 hours for 1.19 billion); the rest of the time is Python in the driver, so
 `--workers 4` to `6` pays off. Shards are byte-identical for 1 and 3 processes. Float16 against float32 and against lc0 over
 UCI (100 games, 8,540 positions): the best move changes in 11 to 15 positions, policy up to 0.007 apart, value up to 0.005.
-The bindings are not in lc0's releases: build lc0 with `meson setup build -Dpython_bindings=true`, copy
-`build/backends.*.so` into a folder `lczero/` that also holds an empty `__init__.py`, and put the parent folder on
-`PYTHONPATH` (and the CUDA libraries on `LD_LIBRARY_PATH`).
+The bindings are not in lc0's releases, so this repository builds them: the `lc0-bindings` workflow
+(`.github/workflows/lc0-bindings.yml` at the repository root) compiles the official lc0 source for Python 3.10 to 3.14
+and publishes `lc0-bindings-<lc0 tag>` on the Releases page, as a `.zip` for Windows and a `.tar.gz` for Linux. Unpack it
+anywhere and put the folder that CONTAINS `lczero/` on `PYTHONPATH`:
+
+    # Windows (PowerShell). The zip holds the CUDA DLLs, so only the NVIDIA driver is needed.
+    $env:PYTHONPATH = "C:\path\to\unzipped"
+    # Linux (and WSL2 with Ubuntu 24.04 or newer). The CUDA 12 libraries must be on LD_LIBRARY_PATH.
+    export PYTHONPATH=$HOME/lc0mod LD_LIBRARY_PATH=/usr/local/cuda/lib64:/usr/lib/wsl/lib
+
+The release is built for AVX2 CPUs and with nvcc's default GPU targets (sm_50 to sm_120, so the RTX 50 series is included).
+To build the module yourself instead, build lc0 with `meson setup build -Dpython_bindings=true` (newer lc0 also needs
+`pip install pybind11`), copy `build/backends.*` into a folder `lczero/` that also holds an empty `__init__.py`, and put
+the parent folder on `PYTHONPATH`. The adapter works with lc0 v0.32 and v0.33 (lc0 changed two calls between them; the
+adapter picks the form the module wants). It labels the same on both: 60 positions with a Maia-1 net on the CPU backend,
+policy at most 0.00001 apart, same top move everywhere.
 `--backend` picks the lc0 backend (default `cuda-fp16`; `cuda` is float32). The backend options are fixed
 (`policy_head=vanilla,value_head=winner,max_batch=256`). Policy is the softmax over the legal moves' logits at temperature 1;
 value is the net's raw `q` and `d`. The removed UCI adapter read a root value that lc0 had adjusted a little (rms 0.0017 apart), so value labels from it differ by about that much. Float16 results depend slightly on the batch size, so every network call has
