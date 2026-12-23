@@ -73,7 +73,7 @@ Lichess mode ON
  ```
 
 ## Eval labels
-A separate labelling stage runs an engine over the PGN and writes shard files (`eval_<first game>.bin`, each holding the labels of up to 10000 games). With `-eval` the tool reads them and fills in fields that a PGN cannot give:
+A separate labelling stage runs a model or engine over the PGN and writes shard files (`eval_<first game>.bin`, each holding the labels of up to 10000 games). That stage is the Python program in [`evallabel/`](evallabel/README.md); it has one adapter today, for Maia-3, and new sources plug in through its adapter interface. With `-eval` the tool reads them and fills in fields that a PGN cannot give:
 
 | V6 field | Filled from |
 | --- | --- |
@@ -83,4 +83,4 @@ A separate labelling stage runs an engine over the PGN and writes shard files (`
 | `played_q`, `played_d` | the same for the position after the played move |
 | `best_q`, `best_d` | the same for the position after the engine's best move. When the shards have no such value they are set equal to `root_q` and `root_d`, as the tool does without an engine. |
 
-All values are from the point of view of the side to move. Games are matched to the shards by their position in the PGN, counting from the first game of the file, and the tool checks the number of plies and a hash of the played moves, and that the labels cover exactly the legal moves. A game that fails a check, or has no record in the shards (the labelling stage skips games without Elo tags, for example), keeps the one-hot record, and the counts are printed every 10000 games and at the end. The tool exits with code 2 if no game got labels at all. A single position whose win/draw/loss values or probabilities do not add up to one keeps the one-hot or zero values for that group only.
+All values are from the point of view of the side to move. Games are matched to the shards by their position in the PGN, counting from the first game of the file, and the tool checks the number of plies and a hash of the played moves, and that the labels cover exactly the legal moves. A game that fails a check, or has no record in the shards (the labelling stage skips games without Elo tags, for example), keeps the one-hot record, and the counts are printed with every progress line and at the end. The tool exits with code 2 if no game got labels at all. A single position whose win/draw/loss values or probabilities do not add up to one keeps the one-hot or zero values for that group only.

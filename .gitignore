@@ -50,3 +50,7 @@ Makefile
 trainingdata-tool
 
 Project\.cbp
+
+# Python
+__pycache__/
+*.pyc
