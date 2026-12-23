@@ -167,7 +167,7 @@ def build_evaluation(board: chess.Board, lines: List[str], temperature: float) -
     top = max(q.values())
     weights = {m: math.exp((v - top) / temperature) for m, v in q.items()}
     total = sum(weights.values())
-    policy = {m: w / total for m, w in weights.items()}
+    policy = {move: weight / total for move, weight in weights.items()}
     return Evaluation(policy=policy, wdl=(best_wdl[0] / 1000.0, best_wdl[1] / 1000.0, best_wdl[2] / 1000.0))
 
 
@@ -196,7 +196,7 @@ class StockfishAdapter(EngineAdapter):
         self._timeout = timeout
         self._pool = UciPool(start_engines(engines, self._command, self._options, timeout, "stockfish", FROZEN_ENV), self._one)
         self._version = self._pool.engines[0].id_name
-        self._sha = self._executable_sha()
+        self._sha256 = self._executable_sha256()
         if selfcheck:
             try:
                 self.selfcheck()
@@ -204,7 +204,7 @@ class StockfishAdapter(EngineAdapter):
                 self._pool.close()
                 raise
 
-    def _executable_sha(self) -> Optional[str]:
+    def _executable_sha256(self) -> Optional[str]:
         """SHA-256 of the engine file (its networks are inside it); None when the command is not a plain file (a test script)."""
         path = shutil.which(self._command[-1]) if len(self._command) == 1 else None
         return file_sha256(path) if path else None
@@ -234,7 +234,7 @@ class StockfishAdapter(EngineAdapter):
         return self._pool.collect(handle)
 
     def identity(self) -> dict:
-        return {"adapter": self.name, "engine": self._version, "engine_sha256": self._sha, "go": self._go,
+        return {"adapter": self.name, "engine": self._version, "engine_sha256": self._sha256, "go": self._go,
                 "temperature": self.temperature, "options": self._options, "tables": "frozen, Hash reset per position"}
 
     def timing(self) -> dict:
@@ -252,8 +252,8 @@ class StockfishAdapter(EngineAdapter):
         """
         positions = basic_positions()
         positions.append(played_position("e4 e5 Nf3 Nc6 Bb5".split()))
-        for ev in self.evaluate(positions):
-            if ev.policy is None or ev.wdl is None or abs(sum(ev.policy.values()) - 1.0) > 1e-6:
+        for evaluation in self.evaluate(positions):
+            if evaluation.policy is None or evaluation.wdl is None or abs(sum(evaluation.policy.values()) - 1.0) > 1e-6:
                 raise EngineOutputError("Stockfish selfcheck: missing or invalid policy or value. The engine did "
                                         "not print one line per legal move at a single depth")
         self._check_frozen()

@@ -61,9 +61,9 @@ def _import_backends():
 def wdl_from_q_d(q: float, d: float):
     """(win, draw, loss) from lc0's q (win minus loss) and d (draw), clamped so no probability is negative."""
     d = min(max(d, 0.0), 1.0)
-    w, l = max(0.0, (1.0 - d + q) / 2.0), max(0.0, (1.0 - d - q) / 2.0)
-    total = w + d + l
-    return (w / total, d / total, l / total) if total > 0 else (0.0, 1.0, 0.0)
+    win, loss = max(0.0, (1.0 - d + q) / 2.0), max(0.0, (1.0 - d - q) / 2.0)
+    total = win + d + loss
+    return (win / total, d / total, loss / total) if total > 0 else (0.0, 1.0, 0.0)
 
 
 class Lc0BindingsAdapter(EngineAdapter):
@@ -71,11 +71,11 @@ class Lc0BindingsAdapter(EngineAdapter):
 
     def __init__(self, weights: str, backend: str = "cuda-fp16", module=None, selfcheck: bool = True):
         self.backend_name = backend
-        self._sha = file_sha256(weights)
-        self._lcb = module if module is not None else _import_backends()
-        self._weights = self._lcb.Weights(weights)
+        self._weights_sha256 = file_sha256(weights)
+        self._lczero = module if module is not None else _import_backends()
+        self._weights = self._lczero.Weights(weights)
         try:
-            self._backend = self._lcb.Backend(weights=self._weights, backend=backend, options=BACKEND_OPTIONS)
+            self._backend = self._lczero.Backend(weights=self._weights, backend=backend, options=BACKEND_OPTIONS)
         except Exception as exc:
             raise EngineOutputError(f"lc0 could not start backend {backend!r} with options {BACKEND_OPTIONS!r}: {exc}") from exc
         self._reset_timing()
@@ -92,12 +92,12 @@ class Lc0BindingsAdapter(EngineAdapter):
         return out
 
     def _run(self, part: List[Position]) -> List[Evaluation]:
-        lcb, backend = self._lcb, self._backend
+        lczero, backend = self._lczero, self._backend
         t0 = time.perf_counter()
         states = []
         for pos in part:
             fen, moves = position_parts(pos)
-            states.append(lcb.GameState(fen, moves))
+            states.append(lczero.GameState(fen, moves))
         inputs = [s.as_input(backend) for s in states]
         inputs += [inputs[-1]] * (BATCH - len(inputs))     # padding: same batch size for every call
         t1 = time.perf_counter()
@@ -105,9 +105,9 @@ class Lc0BindingsAdapter(EngineAdapter):
         t2 = time.perf_counter()
         result = [self._one(pos, state, outputs[i]) for i, (pos, state) in enumerate(zip(part, states))]
         t3 = time.perf_counter()
-        self._prep_s += t1 - t0
-        self._net_s += t2 - t1
-        self._out_s += t3 - t2
+        self._prepare_s += t1 - t0
+        self._network_s += t2 - t1
+        self._read_output_s += t3 - t2
         self._positions += len(part)
         self._calls += 1
         return result
@@ -125,20 +125,20 @@ class Lc0BindingsAdapter(EngineAdapter):
         total = sum(probs)
         policy: Optional[Dict[chess.Move, float]] = None
         if total > 0.0:
-            policy = {by_index[i]: p / total for i, p in zip(indices, probs)}
+            policy = {by_index[index]: prob / total for index, prob in zip(indices, probs)}
         return Evaluation(policy=policy, wdl=wdl_from_q_d(output.q(), output.d()))
 
     def identity(self) -> dict:
-        return {"adapter": self.name, "weights_sha256": self._sha, "backend": self.backend_name,
-                "options": BACKEND_OPTIONS, "batch": BATCH, "lczero": getattr(self._lcb, "__version__", None)}
+        return {"adapter": self.name, "weights_sha256": self._weights_sha256, "backend": self.backend_name,
+                "options": BACKEND_OPTIONS, "batch": BATCH, "lczero": getattr(self._lczero, "__version__", None)}
 
     def _reset_timing(self) -> None:
-        self._prep_s = self._net_s = self._out_s = 0.0
+        self._prepare_s = self._network_s = self._read_output_s = 0.0
         self._positions = self._calls = 0
 
     def timing(self) -> dict:
-        return {"positions": self._positions, "calls": self._calls, "prepare_s": self._prep_s,
-                "network_s": self._net_s, "read_output_s": self._out_s}
+        return {"positions": self._positions, "calls": self._calls, "prepare_s": self._prepare_s,
+                "network_s": self._network_s, "read_output_s": self._read_output_s}
 
     def close(self) -> None:
         self._backend = None
@@ -157,15 +157,15 @@ class Lc0BindingsAdapter(EngineAdapter):
         positions.append(played_position("e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O".split(), history_plies=7))
         first = self.evaluate(positions)
         again = self.evaluate(positions[::-1])[::-1]
-        for ev, pos in zip(first, positions):
-            if ev.policy is None or ev.wdl is None:
+        for evaluation, pos in zip(first, positions):
+            if evaluation.policy is None or evaluation.wdl is None:
                 raise EngineOutputError(f"lc0 bindings selfcheck: no policy or value for {pos.board.fen()}")
-            if abs(sum(ev.policy.values()) - 1.0) > 1e-6 or abs(sum(ev.wdl) - 1.0) > 1e-6:
+            if abs(sum(evaluation.policy.values()) - 1.0) > 1e-6 or abs(sum(evaluation.wdl) - 1.0) > 1e-6:
                 raise EngineOutputError("lc0 bindings selfcheck: policy or value does not add up to 1")
-        for ev, ref in zip(again, first):
-            same = (set(ev.policy) == set(ref.policy)
-                    and all(abs(ev.policy[m] - ref.policy[m]) <= 1e-3 for m in ref.policy)
-                    and all(abs(a - b) <= 1e-3 for a, b in zip(ev.wdl, ref.wdl)))
+        for evaluation, reference in zip(again, first):
+            same = (set(evaluation.policy) == set(reference.policy)
+                    and all(abs(evaluation.policy[m] - reference.policy[m]) <= 1e-3 for m in reference.policy)
+                    and all(abs(a - b) <= 1e-3 for a, b in zip(evaluation.wdl, reference.wdl)))
             if not same:
                 raise EngineOutputError("lc0 bindings selfcheck: the same position gave a different answer in another "
                                         "batch order")
