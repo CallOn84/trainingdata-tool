@@ -148,7 +148,7 @@ Exit codes: 0 done, 3 stopped below `--min-free-gb`, 4 shard folder made under o
 - `evallabel/elo.py`: `--elo-mode game-avg | side | fixed:N`
 - `evallabel/driver.py`: replay, batching, played and best values, shards, resume, disk guard
 - `evallabel/adapters/`: `base.py` (interface), `maia3.py` (official Maia-3 code path), `uci.py` (engine processes and pool),
-  `lc0.py`, `lc0_bindings.py`, `stockfish.py`
+  `lc0.py`, `lc0_bindings.py`, `stockfish.py`, `selfcheck.py` (the fixed positions the adapters check at start-up)
 - `stockfish/`: `sf-nolearn.patch` and the download, check and build steps for the frozen-tables Stockfish (the GitHub
   workflow that publishes the builds is `.github/workflows/stockfish-frozen.yml` at the repository root)
 - `tests/fake_uci_engine.py`: fake lc0 for the tests (prints lc0's verbose move statistics, can be told to misbehave)

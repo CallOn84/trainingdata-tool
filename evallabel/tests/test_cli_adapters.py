@@ -1,5 +1,6 @@
 """Command-line checks for the lc0-bindings and stockfish adapters (they stop before any engine starts)."""
 
+import chess
 import pytest
 
 from evallabel.cli import main
@@ -20,3 +21,13 @@ def test_stockfish_adapter_checks_its_numbers_and_refuses_elo_options(tmp_path, 
     assert "--depth must be at least 1" in fails(tmp_path, capsys, "--adapter", "stockfish", "--depth", "0")
     assert "--temperature must be positive" in fails(tmp_path, capsys, "--adapter", "stockfish", "--temperature", "0")
     assert "maia3 adapter only" in fails(tmp_path, capsys, "--adapter", "stockfish", "--elo-mode", "game-avg")
+
+
+def test_selfcheck_positions_carry_the_history_they_claim():
+    from evallabel.adapters.selfcheck import basic_positions, played_position
+    assert [p.board.turn for p in basic_positions()] == [True, False, True, True]
+    full = played_position("e4 e5 Nf3".split())
+    assert len(full.history) == 4 and len(full.moves) == 3 and full.history[0].fen() == chess.STARTING_FEN
+    tail = played_position("e4 e5 Nf3 Nc6 Bb5".split(), history_plies=2)
+    assert len(tail.history) == 3 and [m.uci() for m in tail.moves] == ["b8c6", "f1b5"]
+    assert tail.history[-1].fen() == tail.board.fen()

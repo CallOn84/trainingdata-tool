@@ -64,6 +64,7 @@ import chess
 
 from ..manifest import file_sha256
 from .base import EngineAdapter, Evaluation, Position
+from .selfcheck import basic_positions, played_position
 from .uci import EngineOutputError, UciEngine, UciPool, position_command, start_engines
 
 FROZEN_BUILDS_URL = "https://github.com/CallOn84/trainingdata-tool/releases"   # prebuilt patched Stockfish, see the README
@@ -249,18 +250,8 @@ class StockfishAdapter(EngineAdapter):
         2. The engine really is the frozen-tables build: 44 positions of one game are searched in a row on the first
            process, then each on a fresh process after `ucinewgame`, and every move's score and WDL must be the same.
         """
-        start = chess.Board()
-        after_e4 = chess.Board()
-        after_e4.push_san("e4")
-        castling = chess.Board("r3k2r/pppq1ppp/2n2n2/3pp3/3PP3/2N2N2/PPPQ1PPP/R3K2R w KQkq - 0 1")
-        promo = chess.Board("8/P6k/8/8/8/8/6K1/8 w - - 0 1")
-        walk = chess.Board()
-        boards, moves = [walk.copy(stack=False)], []
-        for san in ("e4", "e5", "Nf3", "Nc6", "Bb5"):
-            moves.append(walk.push_san(san))
-            boards.append(walk.copy(stack=False))
-        positions = [Position(b, [b], 0, 0) for b in (start, after_e4, castling, promo)]
-        positions.append(Position(boards[-1], boards, 0, 0, moves))
+        positions = basic_positions()
+        positions.append(played_position("e4 e5 Nf3 Nc6 Bb5".split()))
         for ev in self.evaluate(positions):
             if ev.policy is None or ev.wdl is None or abs(sum(ev.policy.values()) - 1.0) > 1e-6:
                 raise EngineOutputError("Stockfish selfcheck: missing or invalid policy or value. The engine did "

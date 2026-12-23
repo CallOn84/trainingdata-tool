@@ -40,6 +40,7 @@ import chess
 from ..manifest import file_sha256
 from ..moves import lc0_index
 from .base import EngineAdapter, Evaluation, Position
+from .selfcheck import BLACK_CASTLING_FEN, basic_positions, played_position, without_history
 from .uci import EngineOutputError, position_parts
 
 BATCH = 256
@@ -77,8 +78,7 @@ class Lc0BindingsAdapter(EngineAdapter):
             self._backend = self._lcb.Backend(weights=self._weights, backend=backend, options=BACKEND_OPTIONS)
         except Exception as exc:
             raise EngineOutputError(f"lc0 could not start backend {backend!r} with options {BACKEND_OPTIONS!r}: {exc}") from exc
-        self._prep_s = self._net_s = self._out_s = 0.0
-        self._positions = self._calls = 0
+        self._reset_timing()
         if selfcheck:
             self.selfcheck()
 
@@ -132,6 +132,10 @@ class Lc0BindingsAdapter(EngineAdapter):
         return {"adapter": self.name, "weights_sha256": self._sha, "backend": self.backend_name,
                 "options": BACKEND_OPTIONS, "batch": BATCH, "lczero": getattr(self._lcb, "__version__", None)}
 
+    def _reset_timing(self) -> None:
+        self._prep_s = self._net_s = self._out_s = 0.0
+        self._positions = self._calls = 0
+
     def timing(self) -> dict:
         return {"positions": self._positions, "calls": self._calls, "prepare_s": self._prep_s,
                 "network_s": self._net_s, "read_output_s": self._out_s}
@@ -147,19 +151,10 @@ class Lc0BindingsAdapter(EngineAdapter):
         here), a valid policy and value for each, and that a position gives the same answer in another batch with
         other neighbours.
         """
-        start = chess.Board()
-        after_e4 = chess.Board()
-        after_e4.push_san("e4")
-        castling = chess.Board("r3k2r/pppq1ppp/2n2n2/3pp3/3PP3/2N2N2/PPPQ1PPP/R3K2R w KQkq - 0 1")
-        black_castle = chess.Board("r3k2r/pppq1ppp/2n2n2/3pp3/3PP3/2N2N2/PPPQ1PPP/R3K2R b KQkq - 0 1")
-        promo = chess.Board("8/P6k/8/8/8/8/6K1/8 w - - 0 1")
-        walk = chess.Board()
-        boards, moves = [walk.copy(stack=False)], []
-        for san in ("e4", "e5", "Nf3", "Nc6", "Bb5", "a6", "Ba4", "Nf6", "O-O"):   # ends in a castling move
-            moves.append(walk.push_san(san))
-            boards.append(walk.copy(stack=False))
-        positions = [Position(b, [b], 0, 0) for b in (start, after_e4, castling, promo, black_castle)]
-        positions.append(Position(boards[-1], boards[-8:], 0, 0, moves[-7:]))
+        positions = basic_positions()
+        positions.append(without_history(chess.Board(BLACK_CASTLING_FEN)))
+        # ends in a castling move; the last 7 plies are given as history
+        positions.append(played_position("e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O".split(), history_plies=7))
         first = self.evaluate(positions)
         again = self.evaluate(positions[::-1])[::-1]
         for ev, pos in zip(first, positions):
@@ -174,5 +169,4 @@ class Lc0BindingsAdapter(EngineAdapter):
             if not same:
                 raise EngineOutputError("lc0 bindings selfcheck: the same position gave a different answer in another "
                                         "batch order")
-        self._positions = self._calls = 0
-        self._prep_s = self._net_s = self._out_s = 0.0
+        self._reset_timing()
