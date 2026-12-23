@@ -1,0 +1,14 @@
+diff --git a/src/history.h b/src/history.h
+index c98a7ee..5f7b768 100644
+--- a/src/history.h
++++ b/src/history.h
+@@ -75,6 +75,9 @@ struct StatsEntry {
+     }
+ 
+     void operator<<(int bonus) {
++        static const bool noLearn = std::getenv("SF_NOLEARN") != nullptr;
++        if (noLearn)
++            return;
+         // Make sure that bonus is in range [-D, D]
+         int clampedBonus = std::clamp(bonus, -D, D);
+         T   val          = *this;
