@@ -20,8 +20,8 @@
 // complete; one with ".tmp" was cut off and is thrown away at the next start.
 class TrainingDataWriter {
  public:
-  explicit TrainingDataWriter(size_t max_files_per_directory,
-                              std::string dir_prefix = "supervised-");
+  explicit TrainingDataWriter(size_t files_per_directory,
+                              std::string directory_prefix = "supervised-");
 
   struct PrepareResult {
     std::string error;       // not empty when the run must not start

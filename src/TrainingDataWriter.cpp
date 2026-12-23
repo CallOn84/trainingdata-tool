@@ -54,10 +54,10 @@ std::string ReadWholeFile(const fs::path& path) {
 
 }  // namespace
 
-TrainingDataWriter::TrainingDataWriter(size_t max_files_per_directory,
-                                       std::string dir_prefix)
-    : max_files_per_directory(max_files_per_directory),
-      dir_prefix(std::move(dir_prefix)) {}
+TrainingDataWriter::TrainingDataWriter(size_t files_per_directory,
+                                       std::string directory_prefix)
+    : max_files_per_directory(files_per_directory),
+      dir_prefix(std::move(directory_prefix)) {}
 
 std::string TrainingDataWriter::DirectoryName(size_t directory_index) const {
   return dir_prefix + std::to_string(directory_index);
