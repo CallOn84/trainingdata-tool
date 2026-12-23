@@ -68,6 +68,17 @@ std::string format_eval_stats(const EvalShards &shards) {
   return out.str();
 }
 
+// The line shown while -follow waits for the shard that holds the labels of
+// game @ordinal.
+std::string format_waiting_line(const EvalShards &shards, uint32_t ordinal) {
+  const uint32_t per_shard = shards.shard_games();
+  char name[32];
+  std::snprintf(name, sizeof(name), "eval_%09u.bin",
+                ordinal / per_shard * per_shard);
+  return "Waiting for " + std::string(name) + " (game " +
+         std::to_string(ordinal) + ") from the labelling stage.";
+}
+
 // One line that says which game was cut short, why, and where to find it.
 // @game_index is the number of the game's output file (and of its record in
 // the eval shards), counting from 0.
@@ -84,6 +95,49 @@ std::string format_problem(size_t game_index, const std::string &pgn_file_name,
       << problem.line << "; " << game.white << " v " << game.black << ", "
       << game.date << ", " << game.site << "]";
   return out.str();
+}
+
+// What a call of convert_games did, for the lines printed at its end.
+struct ConvertSummary {
+  size_t games_read = 0;
+  size_t skipped = 0;  // in directories that an earlier run finished
+  size_t without_positions = 0;
+  size_t cut_short = 0;
+  size_t threads = 1;
+  double seconds = 0.0;
+};
+
+void print_summary(ReportSink &sink, const EvalSettings &eval,
+                   const ConvertSummary &summary) {
+  const size_t converted = summary.games_read - summary.skipped;
+  std::ostringstream line;
+  line << "Finished writing " << converted << " games";
+  if (summary.seconds > 0.0 && converted > 0) {
+    line << " in " << static_cast<int>(summary.seconds + 0.5) << " s ("
+         << static_cast<int>(converted / summary.seconds) << " games/s, "
+         << summary.threads << (summary.threads == 1 ? " thread" : " threads")
+         << ")";
+  }
+  line << ".";
+  sink.Line(line.str());
+  if (summary.skipped > 0) {
+    sink.Line(std::to_string(summary.skipped) +
+              " more games were already in finished directories from an "
+              "earlier run and were not converted again.");
+  }
+  if (summary.without_positions > 0) {
+    sink.Line(std::to_string(summary.without_positions) +
+              " of them had no positions and got no file, so their numbers "
+              "are skipped.");
+  }
+  if (summary.cut_short > 0) {
+    sink.Line("Games cut short by a bad move: " +
+              std::to_string(summary.cut_short) + ". Each one is listed in " +
+              sink.log_path() + ".");
+  } else {
+    sink.Line("No game was cut short.");
+  }
+  if (eval.shards) sink.Line(format_eval_stats(*eval.shards));
 }
 
 // A game waiting for a worker, with its position in the input PGN.
@@ -241,12 +295,7 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
         // The reader waits here while the workers finish what is queued.
         eval.shards->WaitFor(
             static_cast<uint32_t>(job.id), kFollowPoll, [&](uint32_t ordinal) {
-              const uint32_t per_shard = eval.shards->shard_games();
-              char name[32];
-              std::snprintf(name, sizeof(name), "eval_%09u.bin",
-                            ordinal / per_shard * per_shard);
-              sink.Line("Waiting for " + std::string(name) + " (game " +
-                        std::to_string(ordinal) + ") from the labelling stage.");
+              sink.Line(format_waiting_line(*eval.shards, ordinal));
             });
       }
       if (threads > 1) {
@@ -267,37 +316,17 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
   monitor.Stop();
   if (error) std::rethrow_exception(error);
 
-  const double seconds = std::chrono::duration<double>(
-                             std::chrono::steady_clock::now() - start_time)
-                             .count();
+  ConvertSummary summary;
+  summary.games_read = game_count;
+  summary.skipped = skipped;
+  summary.without_positions = without_positions;
+  summary.cut_short = cut_short;
+  summary.threads = threads;
+  summary.seconds = std::chrono::duration<double>(
+                        std::chrono::steady_clock::now() - start_time)
+                        .count();
   *skipped_games = skipped;
-  const size_t converted = game_count - skipped;
-  std::ostringstream summary;
-  summary << "Finished writing " << converted << " games";
-  if (seconds > 0.0 && converted > 0) {
-    summary << " in " << static_cast<int>(seconds + 0.5) << " s ("
-            << static_cast<int>(converted / seconds) << " games/s, "
-            << threads << (threads == 1 ? " thread" : " threads") << ")";
-  }
-  summary << ".";
-  sink.Line(summary.str());
-  if (skipped > 0) {
-    sink.Line(std::to_string(skipped.load()) +
-              " more games were already in finished directories from an "
-              "earlier run and were not converted again.");
-  }
-  if (without_positions > 0) {
-    sink.Line(std::to_string(without_positions) +
-              " of them had no positions and got no file, so their numbers "
-              "are skipped.");
-  }
-  if (cut_short > 0) {
-    sink.Line("Games cut short by a bad move: " + std::to_string(cut_short) +
-              ". Each one is listed in " + sink.log_path() + ".");
-  } else {
-    sink.Line("No game was cut short.");
-  }
-  if (eval.shards) sink.Line(format_eval_stats(*eval.shards));
+  print_summary(sink, eval, summary);
   return game_count;
 }
 
@@ -361,6 +390,51 @@ void print_usage(std::ostream &out) {
          "                           -eval.\n"
          "  -max-games-to-convert <number>\n"
          "                           Stop after this many games from each input PGN.\n";
+}
+
+// Everything that changes what the files hold, written to the run file so that
+// a folder is only carried on with the same settings.
+std::string format_run_settings(const Options &options,
+                                const EvalSettings &eval, size_t files_per_dir,
+                                int64_t max_games,
+                                const std::vector<std::string> &inputs) {
+  std::ostringstream settings;
+  settings << "files-per-dir " << files_per_dir << "\n"
+           << "lichess-mode " << (options.lichess_mode ? 1 : 0) << "\n"
+           << "max-games-to-convert ";
+  if (max_games == kNoGameLimit) {
+    settings << "none";
+  } else {
+    settings << max_games;
+  }
+  settings << "\n";
+  if (eval.shards) {
+    settings << "eval-alpha " << eval.alpha << "\n";
+  } else {
+    settings << "eval-alpha none\n";
+  }
+  for (const std::string &input : inputs) {
+    std::error_code size_error;
+    const auto size = std::filesystem::file_size(input, size_error);
+    settings << "input " << std::filesystem::path(input).filename().string()
+             << " " << (size_error ? 0 : static_cast<uint64_t>(size)) << "\n";
+  }
+  return settings.str();
+}
+
+// Says what an earlier run left in the folder, when it left anything.
+void print_resume_note(const TrainingDataWriter::PrepareResult &prepared) {
+  if (prepared.finished == 0 && prepared.removed == 0) return;
+  std::cout << "Carrying on: " << prepared.finished
+            << " finished directories found";
+  if (prepared.finished > 0) {
+    std::cout << " (" << prepared.first_finished << " to "
+              << prepared.last_finished << ")";
+  }
+  std::cout << ", " << prepared.removed
+            << " unfinished removed. Games in finished directories are not "
+               "converted again."
+            << std::endl;
 }
 
 int main(int argc, char *argv[]) {
@@ -526,49 +600,13 @@ int main(int argc, char *argv[]) {
   // One writer for every input file, and file numbers keep counting up instead
   // of restarting at game_000000.gz for each PGN.
   TrainingDataWriter writer(files_per_dir);
-  {
-    // Everything that changes what the files hold, so that a folder is only
-    // carried on with the same settings.
-    std::ostringstream settings;
-    settings << "files-per-dir " << files_per_dir << "\n"
-             << "lichess-mode " << (options.lichess_mode ? 1 : 0) << "\n"
-             << "max-games-to-convert ";
-    if (max_games == kNoGameLimit) {
-      settings << "none";
-    } else {
-      settings << max_games;
-    }
-    settings << "\n";
-    if (eval.shards) {
-      settings << "eval-alpha " << eval.alpha << "\n";
-    } else {
-      settings << "eval-alpha none\n";
-    }
-    for (const std::string &input : inputs) {
-      std::error_code size_error;
-      const auto size = std::filesystem::file_size(input, size_error);
-      settings << "input " << std::filesystem::path(input).filename().string()
-               << " " << (size_error ? 0 : static_cast<uint64_t>(size)) << "\n";
-    }
-    const TrainingDataWriter::PrepareResult prepared =
-        writer.Prepare(settings.str());
-    if (!prepared.error.empty()) {
-      std::cerr << prepared.error << std::endl;
-      return 1;
-    }
-    if (prepared.finished > 0 || prepared.removed > 0) {
-      std::cout << "Carrying on: " << prepared.finished
-                << " finished directories found";
-      if (prepared.finished > 0) {
-        std::cout << " (" << prepared.first_finished << " to "
-                  << prepared.last_finished << ")";
-      }
-      std::cout << ", " << prepared.removed
-                << " unfinished removed. Games in finished directories are not "
-                   "converted again."
-                << std::endl;
-    }
+  const TrainingDataWriter::PrepareResult prepared = writer.Prepare(
+      format_run_settings(options, eval, files_per_dir, max_games, inputs));
+  if (!prepared.error.empty()) {
+    std::cerr << prepared.error << std::endl;
+    return 1;
   }
+  print_resume_note(prepared);
   std::unique_ptr<ReportSink> sink;
   try {
     sink = std::make_unique<ReportSink>(error_log_path);
