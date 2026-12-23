@@ -171,7 +171,8 @@ def chunk_positions(games: List[GameData]) -> List[Position]:
     for g in games:
         for i in range(len(g.moves)):
             self_elo, oppo_elo = g.elos[i]
-            positions.append(Position(g.boards[i], g.boards[max(0, i - 7):i + 1], self_elo, oppo_elo))
+            positions.append(Position(g.boards[i], g.boards[max(0, i - 7):i + 1], self_elo, oppo_elo,
+                                      g.moves[max(0, i - 7):i]))
     return positions
 
 
@@ -243,7 +244,8 @@ def finish_chunk(games: List[GameData], evals: List[Evaluation], adapter: Engine
                 else:
                     self_elo, oppo_elo = g.elos[i]
                     history = list(g.boards[max(0, i - 6):i + 1]) + [child]
-                    child_positions.append(Position(child, history, oppo_elo, self_elo))
+                    child_moves = list(g.moves[max(0, i - 6):i]) + [best]
+                    child_positions.append(Position(child, history, oppo_elo, self_elo, child_moves))
                     pending.append((gi, i))
         child_evals = evaluate_in_batches(adapter, child_positions, cfg.batch_size, cfg.inflight)
         for (gi, i), ev in zip(pending, child_evals):

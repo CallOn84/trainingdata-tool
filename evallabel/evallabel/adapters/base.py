@@ -16,6 +16,9 @@ class Position:
     history: Sequence[chess.Board]     # up to 8 boards, oldest first, last one is `board`
     self_elo: int                      # rating of the side to move
     oppo_elo: int                      # rating of the other side
+    # The moves that lead from history[0] to `board` (len(history) - 1 of them) when the caller knows them.
+    # Engines that take a move list (UCI) use it to see the same history; empty means "board only".
+    moves: Sequence[chess.Move] = ()
 
 
 @dataclass
