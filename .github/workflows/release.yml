@@ -105,7 +105,7 @@ jobs:
           cat > notes.md <<'EOF'
           Unpack the archive and run `trainingdata-tool` from the folder. Keep the `annotate` folder beside it.
 
-          Plain conversion needs nothing else. `--annotate` also needs Python 3 and `pip install python-chess numpy`, plus one engine:
+          Plain conversion needs nothing else. `--annotate` also needs Python 3.10.0+ and `pip install python-chess numpy`, plus one engine:
 
           * lc0 net: the [lc0 Python bindings](https://github.com/CallOn84/lc0/releases)
           * Stockfish: the [frozen-tables Stockfish](https://github.com/CallOn84/Stockfish/releases)
@@ -113,5 +113,5 @@ jobs:
 
           The Linux build needs glibc 2.35 or newer (Ubuntu 22.04 or later). Checksums are in `sha256sums.txt`.
           EOF
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "trainingdata-tool $GITHUB_REF_NAME" \
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" \
             --notes-file notes.md --generate-notes

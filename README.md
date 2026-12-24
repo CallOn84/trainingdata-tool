@@ -34,6 +34,7 @@
     <li>
       <a href="#getting-started">Getting Started</a>
       <ul>
+        <li><a href="#pre-built-binaries">Pre-built Binaries</a></li>
         <li><a href="#prerequisites">Prerequisites</a></li>
         <li><a href="#ubuntu">Ubuntu</a></li>
         <li><a href="#windows">Windows</a></li>
@@ -84,10 +85,18 @@ This version is a fork of the original tool by DanielUranga.
 <!-- GETTING STARTED -->
 ## Getting Started
 
+### Pre-built Binaries
+
+Download the Windows or Linux archive from [Releases](https://github.com/CallOn84/trainingdata-tool/releases), unpack it and run `trainingdata-tool` from the folder. The Linux build needs glibc 2.35 or newer (Ubuntu 22.04 or later).
+
+To use `--annotate`, keep the `annotate` folder beside the program and install Python 3.10.0+, `python-chess` and `numpy`. See [`annotate/README.md`](annotate/README.md) to set up an engine.
+
+To build from source instead, follow the steps below.
+
 ### Prerequisites
 
 - CMake 3.12 or newer
-- Python 3
+- Python 3.10.0+
 - A C++20 compiler (GCC on Linux, Visual Studio 2022 on Windows)
 
 ### Ubuntu
@@ -113,7 +122,7 @@ If you want to use the annotation stage, see [`annotate/README.md`](annotate/REA
 
 ### Windows
 
-Install Visual Studio 2022 with its C++ compiler, CMake 3.12 or newer and Python 3. Then clone the repository and its submodules, and build:
+Install Visual Studio 2022 with its C++ compiler, CMake 3.12 or newer and Python 3.10.0+. Then clone the repository and its submodules, and build:
 
 ```bash
 git clone https://github.com/CallOn84/trainingdata-tool.git
