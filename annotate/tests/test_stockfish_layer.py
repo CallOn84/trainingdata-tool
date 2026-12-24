@@ -1,4 +1,4 @@
-"""Stockfish layer. The parsing tests are pure; the engine tests need a Stockfish built with stockfish/sf-nolearn.patch
+"""Stockfish layer. The parsing tests are pure; the engine tests need a Stockfish built with sf-nolearn.patch
 (set ANNOTATE_FROZEN_STOCKFISH to its path) and, for the rejection test, any stock Stockfish (ANNOTATE_STOCK_STOCKFISH,
 or one found on PATH)."""
 

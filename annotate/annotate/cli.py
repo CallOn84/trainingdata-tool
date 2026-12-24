@@ -18,7 +18,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out", required=True, help="folder for annotate_<first game>.bin shards and manifest.json")
     ap.add_argument("--layer", default="maia3", choices=list(LAYERS))
     ap.add_argument("--engine", default=None, help="stockfish only: the engine executable (default: stockfish from PATH; "
-                                                    "it must be the frozen-tables build, see annotate/stockfish/README.md)")
+                                                    "it must be the frozen-tables build, see https://github.com/CallOn84/Stockfish/releases)")
     ap.add_argument("--weights", default=None, help="lc0 only: network file (your own weights or a Maia-1 net)")
     ap.add_argument("--backend", default="cuda-fp16", help="lc0 only: lc0 backend (default cuda-fp16; cuda is float32)")
     ap.add_argument("--depth", type=int, default=1,

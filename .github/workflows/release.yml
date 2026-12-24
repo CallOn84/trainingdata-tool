@@ -1,0 +1,117 @@
+# Builds trainingdata-tool for Linux and Windows and publishes a release when a tag v<version> is pushed.
+# Each archive holds the program, the annotate package beside it (the program looks for it there), LICENSE and README.md.
+# Manual runs and pull requests build and check the archives and publish nothing.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, runner: ubuntu-22.04 }
+          - { os: windows, runner: windows-2022 }
+    env:
+      NAME: trainingdata-tool-${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'dev' }}-${{ matrix.os }}-x86_64
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      # The compiler's runtime is linked in, so users need no extra library.
+      - name: Configure and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmake -S . -B build -A x64 -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          else
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
+          fi
+          cmake --build build --config Release --parallel
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "dist/$NAME"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp build/Release/trainingdata-tool.exe "dist/$NAME/"
+          else
+            cp build/trainingdata-tool "dist/$NAME/"
+          fi
+          git ls-files annotate ':!annotate/tests' | while read -r file; do
+            mkdir -p "dist/$NAME/$(dirname "$file")"
+            cp "$file" "dist/$NAME/$file"
+          done
+          cp LICENSE README.md "dist/$NAME/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd dist && 7z a -tzip "$NAME.zip" "$NAME" > /dev/null)
+          else
+            tar --owner=0 --group=0 -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+          fi
+
+      - name: Check the package
+        shell: bash
+        run: |
+          set -euo pipefail
+          games="$PWD/test/2008_SCT_LadiesOpen.pgn"
+          mkdir check && cd check
+          "../dist/$NAME/trainingdata-tool" --help > /dev/null
+          "../dist/$NAME/trainingdata-tool" --max-games-to-convert 20 "$games"
+          test -d supervised-0
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          merge-multiple: true
+          path: dist
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum trainingdata-tool-* > sha256sums.txt && cat sha256sums.txt)
+          cat > notes.md <<'EOF'
+          Unpack the archive and run `trainingdata-tool` from the folder. Keep the `annotate` folder beside it.
+
+          Plain conversion needs nothing else. `--annotate` also needs Python 3 and `pip install python-chess numpy`, plus one engine:
+
+          * lc0 net: the [lc0 Python bindings](https://github.com/CallOn84/lc0/releases)
+          * Stockfish: the [frozen-tables Stockfish](https://github.com/CallOn84/Stockfish/releases)
+          * Maia-3: `torch` and the [maia3 package](https://github.com/CSSLab/maia3)
+
+          The Linux build needs glibc 2.35 or newer (Ubuntu 22.04 or later). Checksums are in `sha256sums.txt`.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "trainingdata-tool $GITHUB_REF_NAME" \
+            --notes-file notes.md --generate-notes

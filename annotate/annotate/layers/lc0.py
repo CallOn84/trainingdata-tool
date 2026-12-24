@@ -4,7 +4,7 @@ One node per position, no search: the net's policy and value, with 256 positions
 layer ran the lc0 executable over UCI, one round trip per position, and reached at most 407 positions per second on an
 RTX 3070 with 8 processes; it was removed.)
 
-The bindings are not part of the lc0 releases. The `lc0-bindings` GitHub workflow of this repository builds them from the
+The bindings are not part of the lc0 releases. The workflow on the `bindings` branch of CallOn84/lc0 builds them from the
 official lc0 tag for Linux and Windows and publishes a `lczero/` folder (compiled module, empty `__init__.py`) to put on
 `PYTHONPATH`. To build them yourself, build lc0 with `-Dpython_bindings=true` (meson; newer lc0 also needs `pip install
 pybind11`).
@@ -57,7 +57,7 @@ def _import_backends():
     except ImportError as exc:
         raise EngineOutputError(
             "cannot import lczero.backends (lc0's Python bindings). Download the lc0-bindings release for your system from "
-            "the releases page of this repository (or build lc0 with `-Dpython_bindings=true`) and put the folder that "
+            "https://github.com/CallOn84/lc0/releases (or build lc0 with `-Dpython_bindings=true`) and put the folder that "
             "CONTAINS lczero/ on PYTHONPATH. On Linux the CUDA libraries must be on LD_LIBRARY_PATH. "
             f"Import error: {exc}") from exc
     return backends

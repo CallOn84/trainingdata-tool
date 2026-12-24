@@ -25,9 +25,9 @@ The whole pipeline (game replay, annotations, shards) on 259,865 Elite positions
 about 13,000, 4 about 15,300, 6 about 17,300 (19 hours for 1.19 billion); the rest of the time is Python in the driver, so
 `--workers 4` to `6` pays off. Shards are byte-identical for 1 and 3 processes. Float16 against float32 and against lc0 over
 UCI (100 games, 8,540 positions): the best move changes in 11 to 15 positions, policy up to 0.007 apart, value up to 0.005.
-The bindings are not in lc0's releases, so this repository builds them: the `lc0-bindings` workflow
-(`.github/workflows/lc0-bindings.yml` at the repository root) compiles the official lc0 source for Python 3.10 to 3.14
-and publishes `lc0-bindings-<lc0 tag>` on the Releases page, as a `.zip` for Windows and a `.tar.gz` for Linux. Unpack it
+The bindings are not in lc0's releases, so CallOn84/lc0 builds them: the workflow on its `bindings` branch
+compiles the official lc0 source for Python 3.10 to 3.14
+and publishes `lc0-bindings-<lc0 tag>` on [its Releases page](https://github.com/CallOn84/lc0/releases), as a `.zip` for Windows and a `.tar.gz` for Linux. Unpack it
 anywhere and put the folder that CONTAINS `lczero/` on `PYTHONPATH`:
 
     # Windows (PowerShell). The zip holds the CUDA DLLs, so only the NVIDIA driver is needed.
@@ -64,9 +64,9 @@ which would give a mate and a blunder the same probability. Profile (fixed in `l
 `UCI_ShowWDL true`, `Threads 1`, `Hash 1`, `go depth D` (`--depth`, default 1: each legal move played once plus capture
 resolution, so an annotation describes the position and not a deeper line).
 
-It needs a Stockfish with its learned tables frozen: download one from the releases of this repository (Linux and Windows,
-built by `.github/workflows/stockfish-frozen.yml`), or build it from the official source with `stockfish/sf-nolearn.patch`
-(3 lines; see `stockfish/README.md`). `python -m annotate.layers.stockfish PATH` checks any executable. A stock
+It needs a Stockfish with its learned tables frozen: download one from [CallOn84/Stockfish](https://github.com/CallOn84/Stockfish/releases) (Linux and Windows),
+or build it from the official source with its `sf-nolearn.patch`
+(3 lines; see the README on its `frozen` branch). `python -m annotate.layers.stockfish PATH` checks any executable. A stock
 Stockfish learns while it searches, so its answer depends on the searches before it and only `ucinewgame` makes annotations
 repeatable, which costs 12 to 15 ms against about 2 ms of search. With the tables frozen, the layer clears only the
 transposition table (`setoption name Hash value 1`) before each position and never sends `ucinewgame`. Measured on a 12-thread
@@ -140,8 +140,6 @@ Exit codes: 0 done, 3 stopped below `--min-free-gb`, 4 shard folder made under o
 - `annotate/driver.py`: replay, batching, played and best values, shards, resume, disk guard
 - `annotate/layers/`: `base.py` (interface), `maia3.py` (official Maia-3 code path), `uci.py` (engine processes and pool),
   `lc0.py`, `stockfish.py`, `selfcheck.py` (the fixed positions the layers check at start-up)
-- `stockfish/`: `sf-nolearn.patch` and the download, check and build steps for the frozen-tables Stockfish (the GitHub
-  workflow that publishes the builds is `.github/workflows/stockfish-frozen.yml` at the repository root)
 - `tests/fake_uci_engine.py`: fake UCI engine for the pool tests (can be told to crash or hang)
 - `tests/fake_lczero.py`: fake `lczero.backends` for the bindings layer's tests
 - `tests/dummy_layer.py`: deterministic fake engine for the tests (not on the command line)

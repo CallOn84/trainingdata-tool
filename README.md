@@ -72,12 +72,12 @@ This version is a fork of the original tool by DanielUranga.
 ### Built With
 
 - C++20 and CMake
-- [lc0](https://github.com/LeelaChessZero/lc0) for the board, position encoder, V6 training data format, and `lc0-bindings`
+- [lc0](https://github.com/LeelaChessZero/lc0) for the board, position encoder, V6 training data format, and [Python bindings](https://github.com/CallOn84/lc0/releases)
 - [polyglot](https://github.com/DanielUranga/polyglot) for reading PGN.
 - [zlib](https://github.com/madler/zlib) for the gzip output
 - `python-chess` and `numpy` for `--annotate`
 - `torch` and the [Maia-3](https://github.com/CSSLab/maia3) package
-- A patched version of [Stockfish](https://github.com/official-stockfish/Stockfish)
+- A [patched Stockfish](https://github.com/CallOn84/Stockfish/releases) for the Stockfish layer
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

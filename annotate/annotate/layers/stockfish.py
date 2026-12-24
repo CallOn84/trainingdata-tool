@@ -25,7 +25,7 @@ Frozen tables (why this layer needs a patched Stockfish)
 A stock Stockfish learns while it searches: its history, correction and pawn-history tables change with every
 search, so the answer to a position depends on what it searched before. The usual cure is `ucinewgame`, which clears
 all of them, but that clear is memory bound and costs 12 to 15 ms against about 2 ms of search, and more processes
-stop helping near 650 positions per second. `stockfish/sf-nolearn.patch` (3 lines in `src/history.h`) makes every table
+stop helping near 650 positions per second. `sf-nolearn.patch` (3 lines in `src/history.h`, in CallOn84/Stockfish) makes every table
 write do nothing when the environment variable `SF_NOLEARN` is set. With the tables frozen the only state left is the
 transposition table, which `setoption name Hash value 1` clears (and re-allocates at 1 MB) before each position. That
 gives the same annotations as a full `ucinewgame` on a frozen build, at 1.9 to 2.1 ms per position instead of 15.
@@ -67,7 +67,7 @@ from .base import EngineLayer, Evaluation, Position
 from .selfcheck import basic_positions, played_position
 from .uci import EngineOutputError, UciEngine, UciPool, position_command, start_engines
 
-FROZEN_BUILDS_URL = "https://github.com/CallOn84/trainingdata-tool/releases"   # prebuilt patched Stockfish, see the README
+FROZEN_BUILDS_URL = "https://github.com/CallOn84/Stockfish/releases"   # prebuilt patched Stockfish, see the README
 
 MULTIPV = 256
 SCORE_CLAMP = 10.0   # pawns
@@ -284,7 +284,7 @@ class StockfishLayer(EngineLayer):
                         "is ignored), and a stock build would need 15 ms per position for `ucinewgame`, about 3 weeks "
                         "for the Elite database. The tool needs the frozen-tables build: download it from "
                         f"{FROZEN_BUILDS_URL} (files named stockfish-frozen-*), or build it from an official Stockfish "
-                        "with annotate/stockfish/sf-nolearn.patch (see annotate/stockfish/README.md), then use that "
+                        "with sf-nolearn.patch from https://github.com/CallOn84/Stockfish/tree/frozen, then use that "
                         f"executable as the engine (--annotate in trainingdata-tool, --engine in annotate.cli). Position: {b.fen()}")
         finally:
             other.close()
