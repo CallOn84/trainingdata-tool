@@ -5,6 +5,8 @@ Writes shard files (`eval_<first game, 9 digits>.bin`, plus `manifest.json`) hol
 
 ## Run
 
+`trainingdata-tool -eval <model file> games.pgn` starts this program for you (one process per worker) and converts the shards when it ends; see the README of the repository. The commands below run it by hand.
+
     pip install python-chess numpy        # plus torch and the maia3 package for the maia3 adapter
     python -m evallabel.cli label --pgn kept_10pct.pgn --out labels --adapter maia3 --model maia3-79m \
         --elo-mode game-avg --max-games 2000        # pilot
