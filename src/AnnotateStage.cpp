@@ -1,5 +1,7 @@
 #include "AnnotateStage.h"
 
+#include "AnnotationShards.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -26,6 +28,11 @@ const char* const kReservedOptions[] = {"--pgn",     "--out",    "--layer",
                                         "--model"};
 
 constexpr size_t kMaxWorkers = 64;
+// Games per shard in a new work folder. A game is converted when its shard is
+// finished, so this is the step in which training files appear.
+constexpr uint32_t kShardGames = 1000;
+// Written by the annotator into the work folder once it has accepted it.
+const char* const kAcceptedFile = "accepted";
 
 std::string Lower(std::string text) {
   std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
@@ -122,6 +129,55 @@ std::string FormatDuration(double seconds) {
     std::snprintf(text, sizeof(text), "%lld s", total);
   }
   return text;
+}
+
+int RunWorkers(const AnnotatePlan& plan) {
+  std::error_code error;
+  fs::create_directories(plan.work_dir, error);
+  if (error) {
+    std::cerr << "Cannot create '" << plan.work_dir << "': " << error.message() << std::endl;
+    return 1;
+  }
+  std::cout << "Annotating with the " << plan.layer << " layer (" << plan.layer_source
+            << "): " << plan.workers << (plan.workers == 1 ? " process" : " processes")
+            << ", shards in '" << plan.work_dir << "'." << std::endl;
+  if (plan.annotate_folder.empty()) {
+    std::cout << "Note: no annotate folder found next to the tool or the current "
+                 "folder, so python must find it through PYTHONPATH."
+              << std::endl;
+  }
+  if (plan.workers > 1) {
+    std::cout << "Progress lines come from process 0; the others write to '"
+              << (fs::path(plan.work_dir) / "worker-<n>.log").string() << "'." << std::endl;
+  }
+  const auto started = std::chrono::steady_clock::now();
+  const ChildResult result = RunChildren(plan.children, plan.environment);
+  const double seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+  if (result.ok) {
+    std::cout << "Annotation finished in " << FormatDuration(seconds) << "." << std::endl;
+    return 0;
+  }
+  std::cerr << "Annotation stopped after " << FormatDuration(seconds) << ": process "
+            << result.failed << " ";
+  if (!result.message.empty()) {
+    std::cerr << result.message;
+  } else {
+    std::cerr << "ended with exit code " << result.exit_code;
+  }
+  std::cerr << "." << std::endl;
+  if (result.failed > 0 && !plan.children[result.failed].log_path.empty()) {
+    std::cerr << "Its output is in '" << plan.children[result.failed].log_path << "'." << std::endl;
+  }
+  std::cerr << "Shards that were finished are kept. ";
+  if (result.message.empty()) {
+    // The annotator ended with an error of its own: running it again fails the same way.
+    std::cerr << "Fix the cause (shown above or in that log), then run the same command again to carry on.";
+  } else {
+    std::cerr << "Run the same command again to carry on.";
+  }
+  std::cerr << std::endl;
+  return result.exit_code >= 1 && result.exit_code <= 255 ? result.exit_code : 1;
 }
 
 }  // namespace
@@ -253,6 +309,10 @@ AnnotatePlan PlanAnnotation(const AnnotateRequest& request) {
       spec.args.push_back("--max-games");
       spec.args.push_back(std::to_string(request.max_games));
     }
+    // A folder from an earlier run keeps the shard size it was started with.
+    const uint32_t earlier = ReadShardGames(plan.work_dir);
+    spec.args.push_back("--shard-games");
+    spec.args.push_back(std::to_string(earlier ? earlier : kShardGames));
     spec.args.push_back("--workers");
     spec.args.push_back(std::to_string(plan.workers));
     spec.args.push_back("--worker");
@@ -267,51 +327,31 @@ AnnotatePlan PlanAnnotation(const AnnotateRequest& request) {
   return plan;
 }
 
-int RunAnnotation(const AnnotatePlan& plan) {
-  std::error_code error;
-  fs::create_directories(plan.work_dir, error);
-  if (error) {
-    std::cerr << "Cannot create '" << plan.work_dir << "': " << error.message() << std::endl;
-    return 1;
+AnnotationRun::AnnotationRun(AnnotatePlan plan)
+    : accepted_file_((fs::path(plan.work_dir) / kAcceptedFile).string()),
+      state_(std::make_shared<State>()) {
+  std::error_code ignored;
+  fs::remove(accepted_file_, ignored);  // left by an earlier run
+  thread_ = std::thread([plan = std::move(plan), state = state_] {
+    state->status = RunWorkers(plan);
+    state->finished = true;
+  });
+}
+
+AnnotationRun::~AnnotationRun() {
+  if (thread_.joinable()) thread_.detach();
+}
+
+void AnnotationRun::WaitUntilAccepted() const {
+  std::error_code ignored;
+  while (!finished() && !fs::exists(accepted_file_, ignored)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
-  std::cout << "Annotating with the " << plan.layer << " layer (" << plan.layer_source
-            << "): " << plan.workers << (plan.workers == 1 ? " process" : " processes")
-            << ", shards in '" << plan.work_dir << "'." << std::endl;
-  if (plan.annotate_folder.empty()) {
-    std::cout << "Note: no annotate folder found next to the tool or the current "
-                 "folder, so python must find it through PYTHONPATH."
-              << std::endl;
-  }
-  if (plan.workers > 1) {
-    std::cout << "Progress lines come from process 0; the others write to '"
-              << (fs::path(plan.work_dir) / "worker-<n>.log").string() << "'." << std::endl;
-  }
-  const auto started = std::chrono::steady_clock::now();
-  const ChildResult result = RunChildren(plan.children, plan.environment);
-  const double seconds =
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-  if (result.ok) {
-    std::cout << "Annotation finished in " << FormatDuration(seconds) << "." << std::endl;
-    return 0;
-  }
-  std::cerr << "Annotation stopped after " << FormatDuration(seconds) << ": process "
-            << result.failed << " ";
-  if (!result.message.empty()) {
-    std::cerr << result.message;
-  } else {
-    std::cerr << "ended with exit code " << result.exit_code;
-  }
-  std::cerr << "." << std::endl;
-  if (result.failed > 0 && !plan.children[result.failed].log_path.empty()) {
-    std::cerr << "Its output is in '" << plan.children[result.failed].log_path << "'." << std::endl;
-  }
-  std::cerr << "Shards that were finished are kept. ";
-  if (result.message.empty()) {
-    // The annotator ended with an error of its own: running it again fails the same way.
-    std::cerr << "Fix the cause (shown above or in that log), then run the same command again to carry on.";
-  } else {
-    std::cerr << "Run the same command again to carry on.";
-  }
-  std::cerr << std::endl;
-  return result.exit_code >= 1 && result.exit_code <= 255 ? result.exit_code : 1;
+}
+
+bool AnnotationRun::finished() const { return state_->finished; }
+
+int AnnotationRun::Wait() {
+  if (thread_.joinable()) thread_.join();
+  return state_->status;
 }

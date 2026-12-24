@@ -242,6 +242,7 @@ class InterruptHandler {
     struct sigaction action = {};
     action.sa_handler = DoNothing;
     sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESTART;  // the tool may be writing files meanwhile
     sigaction(SIGINT, &action, &previous_);
   }
   ~InterruptHandler() { sigaction(SIGINT, &previous_, nullptr); }

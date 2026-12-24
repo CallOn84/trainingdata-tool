@@ -1,9 +1,12 @@
 #ifndef TRAININGDATA_TOOL_ANNOTATESTAGE_H
 #define TRAININGDATA_TOOL_ANNOTATESTAGE_H
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -11,8 +14,8 @@
 
 // The annotation stage started from the tool: with `--annotate <engine>` the
 // tool runs the Python program in annotate/ over the PGN, one process per
-// worker, and converts the shards it writes. These functions work out what to start
-// and start it; the options themselves are read in main().
+// worker, and converts the shards as they are written. These work out what to
+// start and run it; the options themselves are read in main().
 
 // The layers of annotate/.
 extern const char* const kLayers[];
@@ -58,10 +61,36 @@ struct AnnotatePlan {
 
 AnnotatePlan PlanAnnotation(const AnnotateRequest& request);
 
-// Runs the plan: creates the work folder, starts the workers and waits.
-// Worker 0 writes to the console, the others to worker-<n>.log in the work
-// folder. Returns 0 when every worker ended well, otherwise the exit code to
-// give back, after saying what happened.
-int RunAnnotation(const AnnotatePlan& plan);
+// Runs a plan on a thread of its own, so that the tool can convert while the
+// workers annotate. Worker 0 writes to the console, the others to
+// worker-<n>.log in the work folder.
+class AnnotationRun {
+ public:
+  // Creates the work folder and starts the workers.
+  explicit AnnotationRun(AnnotatePlan plan);
+  // When the run is left early (the conversion failed), the thread is let go
+  // and the workers end with the tool.
+  ~AnnotationRun();
+  AnnotationRun(const AnnotationRun&) = delete;
+  AnnotationRun& operator=(const AnnotationRun&) = delete;
+
+  // Returns when the annotator has accepted the work folder (its manifest is
+  // written or matches), or has ended.
+  void WaitUntilAccepted() const;
+  // True once every worker has ended.
+  bool finished() const;
+  // Waits for the workers. Returns 0 when every one ended well, otherwise the
+  // exit code to give back; what happened has been printed by then.
+  int Wait();
+
+ private:
+  struct State {
+    std::atomic<bool> finished{false};
+    std::atomic<int> status{0};
+  };
+  const std::string accepted_file_;
+  std::shared_ptr<State> state_;  // shared with the thread, which may outlive this
+  std::thread thread_;
+};
 
 #endif  // TRAININGDATA_TOOL_ANNOTATESTAGE_H

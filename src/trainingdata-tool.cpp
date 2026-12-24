@@ -21,6 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -48,13 +49,13 @@ inline bool file_exists(const std::string &name) {
 struct AnnotationSettings {
   AnnotationShards *shards = nullptr;  // null when --annotate is not used
   float alpha = 0.5f;
-  // With --follow the annotation stage may still be running: before a game is
+  // Set while the tool runs the annotation stage itself: before a game is
   // converted, wait until the shard that holds its annotations is finished.
-  bool follow = false;
+  AnnotationRun *run = nullptr;
 };
 
-// How often --follow looks for new shards while it waits for one.
-constexpr std::chrono::milliseconds kFollowPoll(2000);
+// How often the tool looks for new shards while it waits for one.
+constexpr std::chrono::milliseconds kShardPoll(500);
 
 std::string format_annotation_stats(const AnnotationShards &shards) {
   const AnnotationStats stats = shards.stats();
@@ -68,17 +69,6 @@ std::string format_annotation_stats(const AnnotationShards &shards) {
       << stats.invalid_root << ", played " << stats.invalid_played << ", best "
       << stats.invalid_best << ".";
   return out.str();
-}
-
-// The line shown while --follow waits for the shard that holds the annotations of
-// game @ordinal.
-std::string format_waiting_line(const AnnotationShards &shards, uint32_t ordinal) {
-  const uint32_t per_shard = shards.shard_games();
-  char name[32];
-  std::snprintf(name, sizeof(name), "annotate_%09u.bin",
-                ordinal / per_shard * per_shard);
-  return "Waiting for " + std::string(name) + " (game " +
-         std::to_string(ordinal) + ") from the annotation stage.";
 }
 
 // One line that says which game was cut short, why, and where to find it.
@@ -292,12 +282,19 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
         ++skipped;
         continue;
       }
-      if (annotation.follow) {
+      if (annotation.run) {
         // The reader waits here while the workers finish what is queued.
-        annotation.shards->WaitFor(
-            static_cast<uint32_t>(job.id), kFollowPoll, [&](uint32_t ordinal) {
-              sink.Line(format_waiting_line(*annotation.shards, ordinal));
-            });
+        annotation.shards->WaitFor(static_cast<uint32_t>(job.id), kShardPoll, [&] {
+          if (!annotation.run->finished()) return false;
+          // A failed run must not turn the games it did not reach into
+          // one-hot records.
+          if (annotation.run->Wait() != 0) {
+            throw std::runtime_error(
+                "Conversion stopped with the annotation stage. Finished "
+                "directories are kept.");
+          }
+          return true;
+        });
       }
       if (threads > 1) {
         if (!queue.Push(std::move(job))) break;  // a worker failed
@@ -372,12 +369,12 @@ void print_usage(std::ostream &out) {
          "                           Needs exactly one input PGN.\n"
          "                           An engine (an lc0 net .pb.gz, a Maia-3\n"
          "                           checkpoint .pt or name such as maia3-79m, or a\n"
-         "                           Stockfish executable): the tool runs annotate/\n"
-         "                           first, writing shards to the folder\n"
+         "                           Stockfish executable): the tool runs annotate/,\n"
+         "                           writing shards to the folder\n"
          "                           annotate-<pgn name>-<engine name> in the current\n"
          "                           directory (about 190 GB for 14 million games),\n"
-         "                           then converts. Run the same command again to\n"
-         "                           carry on.\n"
+         "                           and converts each shard as it is finished. Run\n"
+         "                           the same command again to carry on.\n"
          "                           A folder: use the finished shards in it (made\n"
          "                           earlier from the same PGN).\n"
          "  --annotate-alpha <0 to 1>\n"
@@ -388,9 +385,6 @@ void print_usage(std::ostream &out) {
          "  --annotate-workers <1 to 64>\n"
          "                           With an engine: annotation processes. Default:\n"
          "                           1 for maia3, else half the hardware threads.\n"
-         "  -f, --follow             With a folder: another command may still be\n"
-         "                           writing the shards. Convert each game when its\n"
-         "                           shard is finished, and wait when it is not.\n"
          "  --                       Everything after it goes to annotate/, for\n"
          "                           example: -- --batch-size 128 --depth 2\n"
          "  -t, --threads <1 to 256> Worker threads (default: all hardware threads).\n"
@@ -466,7 +460,6 @@ int main(int argc, char *argv[]) {
   bool annotate_option_given = false;
   std::string log_path = kDefaultBadMoveLog;
   bool alpha_given = false;
-  bool follow = false;
   size_t threads = std::max(1u, std::thread::hardware_concurrency());
   for (int idx = 1; idx < argc; ++idx) {
     if (0 == std::strcmp("--", argv[idx])) break;
@@ -549,8 +542,6 @@ int main(int argc, char *argv[]) {
       }
       request.workers = static_cast<size_t>(number);
       annotate_option_given = true;
-    } else if (is_option(arg, "-f", "--follow")) {
-      follow = true;
     } else if (0 == std::strcmp("--annotate-alpha", arg)) {
       const char *value = option_value(argc, argv, idx);
       if (!value) return 1;
@@ -583,6 +574,7 @@ int main(int argc, char *argv[]) {
   }
 
   std::unique_ptr<AnnotationShards> owned_shards;
+  std::unique_ptr<AnnotationRun> annotation_run;
   if (!annotate_path.empty()) {
     if (options.lichess_mode) {
       std::cerr << "--annotate cannot be combined with --lichess-mode: both set the "
@@ -607,13 +599,6 @@ int main(int argc, char *argv[]) {
         return 1;
       }
     } else {
-      if (follow) {
-        std::cerr << "--follow is for shards that another command is writing. "
-                     "With a model file the tool annotates first and converts "
-                     "after, so leave it out."
-                  << std::endl;
-        return 1;
-      }
       request.model = annotate_path;
       request.pgn = inputs[0];
       request.max_games = max_games == kNoGameLimit ? -1 : max_games;
@@ -623,29 +608,34 @@ int main(int argc, char *argv[]) {
         std::cerr << plan.error << std::endl;
         return 1;
       }
-      const int status = RunAnnotation(plan);
-      if (status != 0) return status;
       shard_folder = plan.work_dir;
+      annotation_run = std::make_unique<AnnotationRun>(plan);
+      annotation_run->WaitUntilAccepted();
+      if (annotation_run->finished() && annotation_run->Wait() != 0) {
+        return annotation_run->Wait();
+      }
+      annotation.run = annotation_run.get();
     }
     try {
-      owned_shards = std::make_unique<AnnotationShards>(shard_folder, follow);
+      owned_shards = std::make_unique<AnnotationShards>(shard_folder,
+                                                        annotation.run != nullptr);
     } catch (const std::exception &e) {
       std::cerr << e.what() << std::endl;
       return 1;
     }
-    if (follow && owned_shards->shard_games() == 0) {
-      std::cerr << "--follow needs manifest.json with \"shard_games\" in '"
-                << shard_folder
-                << "'; the annotation stage writes it when it starts."
-                << std::endl;
+    if (annotation.run && owned_shards->shard_games() == 0) {
+      std::cerr << "No manifest.json with \"shard_games\" in '" << shard_folder
+                << "': the annotation stage did not write one." << std::endl;
       return 1;
     }
     annotation.shards = owned_shards.get();
-    annotation.follow = follow;
-    std::cout << "Annotations: " << owned_shards->shard_count() << " shards in '"
-              << shard_folder << "', alpha " << annotation.alpha
-              << (follow ? ", following the annotation stage" : "")
-              << std::endl;
+    std::cout << "Annotations: ";
+    if (annotation.run) {
+      std::cout << "games are converted as their shards finish in '";
+    } else {
+      std::cout << owned_shards->shard_count() << " shards in '";
+    }
+    std::cout << shard_folder << "', alpha " << annotation.alpha << std::endl;
   } else if (alpha_given) {
     std::cerr << "--annotate-alpha needs --annotate." << std::endl;
     return 1;
@@ -653,9 +643,6 @@ int main(int argc, char *argv[]) {
     std::cerr << "--annotate-layer, --annotate-workers and '--' need "
                  "--annotate with an engine."
               << std::endl;
-    return 1;
-  } else if (follow) {
-    std::cerr << "--follow needs --annotate." << std::endl;
     return 1;
   }
 
@@ -703,6 +690,11 @@ int main(int argc, char *argv[]) {
   } catch (const std::exception &e) {
     std::cerr << e.what() << std::endl;
     return 1;
+  }
+  // The workers may still be on shards whose games were already converted.
+  if (annotation.run) {
+    const int status = annotation.run->Wait();
+    if (status != 0) return status;
   }
   // A run that found everything finished converted nothing, and that is fine.
   if (annotation.shards && games_converted > 0 &&

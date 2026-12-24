@@ -392,6 +392,8 @@ def run(cfg: Config, layer: EngineLayer) -> int:
         for line in problems:
             print(f"stopping: {line}", file=sys.stderr, flush=True)
         return 4
+    # trainingdata-tool waits for this file before it reads shards from the folder.
+    open(os.path.join(cfg.out, "accepted"), "w").close()
     last_progress = time.time()
 
     with open(cfg.pgn, "r", encoding="utf-8", errors="replace") as handle:

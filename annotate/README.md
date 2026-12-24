@@ -5,7 +5,7 @@ Writes shard files (`annotate_<first game, 9 digits>.bin`, plus `manifest.json`)
 
 ## Run
 
-`trainingdata-tool --annotate <engine> games.pgn` starts this program for you (one process per worker) and converts the shards when it ends; see the README of the repository. The commands below run it by hand.
+`trainingdata-tool --annotate <engine> games.pgn` starts this program for you (one process per worker) and converts each shard of 1,000 games as soon as it is finished; see the README of the repository. The commands below run it by hand.
 
     pip install python-chess numpy        # plus torch and the maia3 package for the maia3 layer
     python -m annotate.cli --pgn kept_10pct.pgn --out annotations --layer maia3 --model maia3-79m \
@@ -106,6 +106,8 @@ copies time-slice one GPU and lose about 26% of the throughput of one process.
 `--best-value root` (default) writes no separate best-move value; Stage B then uses the root value for
 `best_q` and `best_d`. `--best-value exact` runs the model once more on the position after the model's top move
 whenever that move differs from the played one (about 28% more model calls).
+
+Run by hand, shards hold 10,000 games unless `--shard-games` says otherwise.
 
 Re-running the same command resumes: finished shards are skipped, an interrupted shard is redone. The run stops
 cleanly below `--min-free-gb` (default 50).

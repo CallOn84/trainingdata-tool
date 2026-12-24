@@ -183,8 +183,7 @@ Game 1204 cut short at ply 31 (30 positions kept): illegal move "Qxe5" [kept.pgn
 trainingdata-tool [options] games.pgn [more.pgn ...]
 ```
 
-- `--annotate`, `-a`: merge annotations from an engine. An engine's shards are written to `annotate-<pgn name>-<engine name>`. Cannot be combined with `--lichess-mode`.
-- `--follow`, `-f`: only with `--annotate`. Converts each game once its shard is finished, allowing you to run it while annotating is still going.
+- `--annotate`, `-a`: merge annotations from an engine. Training files are written while the engine annotates, 1,000 games at a time. An engine's shards are written to `annotate-<pgn name>-<engine name>`. Cannot be combined with `--lichess-mode`.
 - `--annotate-alpha`: weight of the move that was played in the policy target from 0–1. The default is 0.5: probability split 50:50 between the played move and the engine.
 - `--annotate-layer`: the abstraction layer for `--annotate` to use an engine. Options include `auto-detect`, `maia3`, `lc0` or `stockfish`. The default is `auto-detect`.
 - `--annotate-workers`: number of annotation processes for an engine, from 1 to 64. Default is 1 for Maia-3 and half the threads otherwise.

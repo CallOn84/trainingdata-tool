@@ -146,6 +146,29 @@ bool IsShardFile(const std::string& name) {
 
 }  // namespace
 
+uint32_t ReadShardGames(const std::string& directory) {
+  // "shard_games": 10000. A plain search is enough for the one number the tool
+  // needs from the manifest.
+  std::ifstream manifest(std::filesystem::path(directory) / "manifest.json");
+  if (!manifest) return 0;
+  const std::string text((std::istreambuf_iterator<char>(manifest)),
+                         std::istreambuf_iterator<char>());
+  const std::string key = "\"shard_games\"";
+  const size_t at = text.find(key);
+  if (at == std::string::npos) return 0;
+  size_t pos = text.find(':', at + key.size());
+  if (pos == std::string::npos) return 0;
+  ++pos;
+  while (pos < text.size() && text[pos] == ' ') ++pos;
+  unsigned long long value = 0;
+  while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9' &&
+         value < 4000000000ull) {
+    value = value * 10 + static_cast<unsigned>(text[pos] - '0');
+    ++pos;
+  }
+  return value < 4000000000ull ? static_cast<uint32_t>(value) : 0;
+}
+
 AnnotationShards::AnnotationShards(const std::string& directory, bool allow_empty)
     : directory_(directory) {
   namespace fs = std::filesystem;
@@ -156,33 +179,7 @@ AnnotationShards::AnnotationShards(const std::string& directory, bool allow_empt
   if (shards_.empty() && !allow_empty) {
     throw std::runtime_error("No annotate_*.bin shards found in " + directory);
   }
-  // "shard_games": 10000 in manifest.json. A plain search is enough for the one
-  // number the tool needs from it.
-  std::ifstream manifest(fs::path(directory) / "manifest.json");
-  if (manifest) {
-    std::string text((std::istreambuf_iterator<char>(manifest)),
-                     std::istreambuf_iterator<char>());
-    const std::string key = "\"shard_games\"";
-    const size_t at = text.find(key);
-    if (at != std::string::npos) {
-      size_t pos = text.find(':', at + key.size());
-      if (pos != std::string::npos) {
-        ++pos;
-        while (pos < text.size() && text[pos] == ' ') ++pos;
-        unsigned long long value = 0;
-        bool digits = false;
-        while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9' &&
-               value < 4000000000ull) {
-          value = value * 10 + static_cast<unsigned>(text[pos] - '0');
-          digits = true;
-          ++pos;
-        }
-        if (digits && value > 0 && value < 4000000000ull) {
-          shard_games_ = static_cast<uint32_t>(value);
-        }
-      }
-    }
-  }
+  shard_games_ = ReadShardGames(directory);
 }
 
 size_t AnnotationShards::shard_count() const {
@@ -200,11 +197,11 @@ size_t AnnotationShards::Rescan() {
   }
   std::vector<ShardInfo> added;
   for (const auto& entry : fs::directory_iterator(directory_)) {
-    if (!entry.is_regular_file()) continue;
     const std::string name = entry.path().filename().string();
     // Unfinished shards are called annotate_*.bin.tmp and are skipped here, as are
-    // manifest.json and the .stats.json files.
-    if (!IsShardFile(name)) continue;
+    // manifest.json and the .stats.json files. The name is checked first: a .tmp
+    // file can be renamed away while the folder is being read.
+    if (!IsShardFile(name) || !entry.is_regular_file()) continue;
     const std::string path = entry.path().string();
     if (known.count(path)) continue;
     std::ifstream in(entry.path(), std::ios::binary);
@@ -245,29 +242,18 @@ bool AnnotationShards::Covers(uint32_t ordinal) const {
                                return value < shard.first_game;
                              });
   if (it == shards_.begin()) return false;
-  // A shard that starts after the game means the annotation stage went past it.
-  if (it != shards_.end()) return true;
-  const ShardInfo& newest = *(it - 1);
-  return shard_games_ == 0 ||
-         static_cast<uint64_t>(ordinal) <
-             static_cast<uint64_t>(newest.first_game) + shard_games_;
+  return static_cast<uint64_t>(ordinal) <
+         static_cast<uint64_t>((it - 1)->first_game) + shard_games_;
 }
 
 void AnnotationShards::WaitFor(uint32_t ordinal, std::chrono::milliseconds poll,
-                         const std::function<void(uint32_t)>& on_wait) {
-  if (Covers(ordinal)) return;
-  using Clock = std::chrono::steady_clock;
-  auto last_report = Clock::now();
-  if (on_wait) on_wait(ordinal);
-  while (true) {
+                               const std::function<bool()>& finished) {
+  while (!Covers(ordinal)) {
+    // Asked before the scan, so that shards written just before the end are seen.
+    const bool last_look = finished();
     Rescan();
-    if (Covers(ordinal)) return;
+    if (last_look || Covers(ordinal)) return;
     std::this_thread::sleep_for(poll);
-    const auto now = Clock::now();
-    if (on_wait && now - last_report >= std::chrono::seconds(10)) {
-      last_report = now;
-      on_wait(ordinal);
-    }
   }
 }
 

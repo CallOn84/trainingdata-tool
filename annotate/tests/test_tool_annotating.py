@@ -81,7 +81,7 @@ def test_shards_of_earlier_versions_and_their_output_are_still_accepted(work):
         shard.rename(folder / shard.name.replace("annotate_", "eval_"))
     run_file = run / "supervised-run.txt"
     run_file.write_text(run_file.read_text().replace("annotate-alpha", "eval-alpha"))
-    again = tool(run, env, "-a", "annotate-games-net", "-f", "--files-per-dir", "100", "-l", "problems.log", "games.pgn")
+    again = tool(run, env, "-a", "annotate-games-net", "--files-per-dir", "100", "-l", "problems.log", "games.pgn")
     assert again.returncode == 0, again.stdout + again.stderr
     assert "4 shards" in again.stdout and "Carrying on" in again.stdout
     assert (run / "problems.log").exists()
@@ -89,14 +89,12 @@ def test_shards_of_earlier_versions_and_their_output_are_still_accepted(work):
 
 def test_wrong_options_are_refused_before_anything_starts(work):
     run, env = work
-    for old in ("-eval", "-eval-adapter", "-eval-work", "-eval-python", "-follow", "-threads", "-error-log",
+    for old in ("-f", "--follow", "-eval", "-eval-adapter", "-eval-work", "-eval-python", "-follow", "-threads", "-error-log",
                 "-files-per-dir", "-help", "--annotate-work", "--annotate-python"):
         gone = tool(run, env, old, "net.pb.gz", "games.pgn")
         assert gone.returncode == 1 and f"Unknown option '{old}'" in gone.stderr, old
     refused = tool(run, env, "--annotate", "net.pb.gz", "games.pgn", "--", "--workers", "9")
     assert refused.returncode == 1 and "cannot be given after '--'" in refused.stderr
-    refused = tool(run, env, "--annotate", "net.pb.gz", "--follow", "games.pgn")
-    assert refused.returncode == 1 and "--follow is for shards" in refused.stderr
     assert not (run / "annotate-games-net").exists()
     missing = tool(run, env, "--annotate", "nothing.pb.gz", "games.pgn")
     assert missing.returncode == 1 and "was not found" in missing.stderr
@@ -109,3 +107,28 @@ def test_a_failing_annotator_stops_the_run_and_names_the_process(work):
     assert "Annotation stopped" in failed.stderr and "Traceback" not in failed.stderr
     assert "Fix the cause" in failed.stderr      # running it again would fail the same way
     assert not (run / "supervised-0").exists()
+
+
+def test_games_wait_for_their_own_shard_when_workers_finish_out_of_order(work):
+    run, env = work
+    done = tool(run, env, "--annotate", "net.pb.gz", "--annotate-workers", "3", "--files-per-dir", "100", "-t", "2",
+                "games.pgn", "--", "--shard-games", "4")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "40 games applied" in done.stdout
+
+
+def test_a_new_folder_gets_small_shards_and_an_earlier_one_keeps_its_size(work):
+    run, env = work
+    folder = run / "annotate-games-net"
+    args = ["--annotate", "net.pb.gz", "--files-per-dir", "100", "games.pgn"]
+    first = tool(run, env, *args)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert '"shard_games": 1000,' in (folder / "manifest.json").read_text()
+    shutil.rmtree(folder)
+    shutil.rmtree(run / "supervised-0")
+    (run / "supervised-run.txt").unlink()
+    earlier = tool(run, env, *args, "--", "--shard-games", "10000")
+    assert earlier.returncode == 0, earlier.stdout + earlier.stderr
+    again = tool(run, env, *args)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert '"shard_games": 10000,' in (folder / "manifest.json").read_text()

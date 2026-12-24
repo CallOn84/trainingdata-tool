@@ -35,6 +35,10 @@
 // finished since the last look and WaitFor() waits for the shard of a game, so
 // the games of a PGN can be converted as their annotations appear.
 
+// "shard_games" in the manifest.json of a shard folder, or 0 when the folder has
+// no manifest or it does not say.
+uint32_t ReadShardGames(const std::string& directory);
+
 enum class AnnotationOutcome {
   kApplied,
   kNoRecord,          // the shards have no record for this game
@@ -81,16 +85,16 @@ class AnnotationShards {
   // that are. Can be called while other threads call Apply().
   size_t Rescan();
 
-  // True when a shard holds @ordinal, or one that starts after it exists (so
-  // the annotation stage went past it). False when the game belongs to a shard
-  // that is not finished yet. Needs shard_games() for the newest shard.
+  // True when the finished shard that holds the range of @ordinal is there. A
+  // later shard says nothing about an earlier one: with several annotation
+  // processes they finish out of order. Needs shard_games().
   bool Covers(uint32_t ordinal) const;
 
-  // Returns when Covers(@ordinal), scanning the folder every @poll. Calls
-  // @on_wait with the ordinal once when the wait starts and again about every
-  // 10 seconds after that. Waits as long as it takes.
+  // Returns when Covers(@ordinal), scanning the folder every @poll, or when
+  // @finished says the annotation stage has ended, so no more shards will come.
+  // @finished may throw, to give the wait up.
   void WaitFor(uint32_t ordinal, std::chrono::milliseconds poll,
-               const std::function<void(uint32_t)>& on_wait);
+               const std::function<bool()>& finished);
 
   // Overwrites annotations in the V6 records of one game. @ordinal is the position
   // of the game in the PGN the shards were made from, counting from 0.
