@@ -185,7 +185,7 @@ Game 1204 cut short at ply 31 (30 positions kept): illegal move "Qxe5" [kept.pgn
 | `lc0-bindings` | Lc0 | Prebuilt bindings from Release, and an NVIDIA GPU |
 | `stockfish` | Stockfish | A patched build of Stockfish from Release |
 
-Lc0 runs via a Python binding that allows a net to run inside a Python process and hands the GPU 256 positions per call. It supports lc0 nets, your own weights and Maia-1 nets, with lc0 v0.32 and v0.33.
+Lc0 runs via a Python binding that allows a net to run inside a Python process and hands the GPU 256 positions per call. It officially supports lc0 v0.32.1, also works with the v0.33 development version, and runs any net that lc0 can run, including Maia-1 nets.
 
 In a test of 8,540 positions, stock Lc0 over `uci` evaluates at most 407 positions per second (p/s) with eight processes, whilst Lc0 via the Python binding did about 17,300 p/s with six (~42.5x faster).
 
