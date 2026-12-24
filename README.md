@@ -45,7 +45,7 @@
         <li><a href="#basic-conversion">Basic Conversion</a></li>
         <li><a href="#evaluation-labels">Evaluation Labels</a></li>
         <li><a href="#progress-and-errors">Progress and Errors</a></li>
-        <li><a href="#adapters">Adapters</a></li>
+        <li><a href="#layers">Layers</a></li>
         <li><a href="#options">Options</a></li>
       </ul>
     </li>
@@ -77,9 +77,9 @@ This version is a fork of the original tool by DanielUranga.
 - [polyglot](https://github.com/DanielUranga/polyglot) for reading PGN.
 - [zlib](https://github.com/madler/zlib) for the gzip output
 - `python-chess` and `numpy` for the evaluation stage
-- `torch` and the [Maia-3](https://github.com/CSSLab/maia3) package, for the Maia-3 adapter
-- [lc0](https://github.com/LeelaChessZero/lc0) via `lc0-bindings` for the Lc0 adapter
-- [Stockfish](https://github.com/official-stockfish/Stockfish) via a patch for the Stockfish adapter
+- `torch` and the [Maia-3](https://github.com/CSSLab/maia3) package, for the Maia-3 layer
+- [lc0](https://github.com/LeelaChessZero/lc0) via `lc0-bindings` for the Lc0 layer
+- [Stockfish](https://github.com/official-stockfish/Stockfish) via a patch for the Stockfish layer
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -177,9 +177,9 @@ A game with an illegal move, or a move lc0 cannot match, is cut short: the posit
 Game 1204 cut short at ply 31 (30 positions kept): illegal move "Qxe5" [kept.pgn line 40117; White v Black, 2023.04.02, https://lichess.org/abc]
 ```
 
-### Adapters
+### Layers
 
-| Adapter | Source | Needs |
+| Layer | Source | Needs |
 | --- | --- | --- |
 | `maia3` | Maia-3 | `torch` and the Maia-3 package |
 | `lc0-bindings` | Lc0 | Prebuilt bindings from Release, and an NVIDIA GPU |
@@ -206,9 +206,9 @@ trainingdata-tool [options] games.pgn [more.pgn ...]
 - `-eval`: merge evaluation labels from an engine. Cannot be combined with `-lichess-mode`.
 - `-follow`: only with `-eval` and a folder of shards. Converts each game once its shard is finished, allowing you to run it while the evaluation stage is still going.
 - `-eval-alpha`: weight of the move that was played in the policy target from 0–1. The default is 0.5: probability split 50:50 between the played move and the engine.
-- `-eval-adapter`: adapter for an engine: `maia3`, `lc0-bindings` or `stockfish`. By default it is chosen from the engine.
+- `-eval-adapter`: layer for an engine: `maia3`, `lc0-bindings` or `stockfish`. By default it is chosen from the engine.
 - `-eval-workers`: number of labelling processes for an engine, from 1 to 64. Default is 1 for Maia-3 and half the threads otherwise.
-- `-eval-work`: folder for the shards the engine writes. Default is `eval-<pgn name>-<adapter>` in the current directory.
+- `-eval-work`: folder for the shards the engine writes. Default is `eval-<pgn name>-<layer>` in the current directory.
 - `-eval-python`: Python program that runs the labelling stage. Default is `python` on Windows and `python3` elsewhere.
 - `-threads`: number of worker threads, from 1 to 256. Default is the number of threads available.
 - `-error-log`: where to list the games that were cut short by a bad move. Default `convert_errors.log` in the current directory.
@@ -259,7 +259,7 @@ You can contact me through the [Leela Chess Zero Discord server](https://discord
 - [DanielUranga/trainingdata-tool](https://github.com/DanielUranga/trainingdata-tool), the original tool this version is based on
 - [Leela Chess Zero](https://github.com/LeelaChessZero/lc0), for the training data format and the source files the tool builds on
 - [Maia-3](https://github.com/CSSLab/maia3), the model behind the labelling stage
-- [Stockfish](https://github.com/official-stockfish/Stockfish), the engine behind the Stockfish adapter
+- [Stockfish](https://github.com/official-stockfish/Stockfish), the engine behind the Stockfish layer
 - [Lichess Elite Database](https://database.nikonoel.fr/), the games this version was made to convert
 - [Best-README-Template](https://github.com/othneildrew/Best-README-Template), the layout of this README
 
