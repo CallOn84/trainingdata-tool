@@ -284,8 +284,8 @@ class StockfishAdapter(EngineAdapter):
                         "is ignored), and a stock build would need 15 ms per position for `ucinewgame`, about 3 weeks "
                         "for the Elite database. The tool needs the frozen-tables build: download it from "
                         f"{FROZEN_BUILDS_URL} (files named stockfish-frozen-*), or build it from an official Stockfish "
-                        "with evallabel/stockfish/sf-nolearn.patch (see evallabel/stockfish/README.md), then pass that "
-                        f"executable with --engine. Position: {b.fen()}")
+                        "with evallabel/stockfish/sf-nolearn.patch (see evallabel/stockfish/README.md), then use that "
+                        f"executable as the engine (-eval in trainingdata-tool, --engine in evallabel.cli). Position: {b.fen()}")
         finally:
             other.close()
 

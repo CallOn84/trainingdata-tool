@@ -6,6 +6,7 @@ import argparse
 import sys
 
 from .adapters import ADAPTERS, make_adapter
+from .adapters.uci import EngineError, EngineOutputError
 from .driver import Config, run
 from .elo import parse_mode
 
@@ -138,7 +139,11 @@ def main(argv=None, adapter=None) -> int:
     args = ap.parse_args(argv)
     engine_options = check_arguments(ap, args)
     if adapter is None:
-        adapter = make_adapter(args.adapter, **adapter_options(args, engine_options))
+        try:
+            adapter = make_adapter(args.adapter, **adapter_options(args, engine_options))
+        except (EngineError, EngineOutputError) as err:
+            print(f"error: {err}", file=sys.stderr)
+            return 1
     cfg = Config(pgn=args.pgn, out=args.out, shard_games=args.shard_games, chunk_games=args.chunk_games,
                  batch_size=args.batch_size, elo_mode=args.elo_mode, elo_max=args.elo_max,
                  min_free_gb=args.min_free_gb, max_games=args.max_games, best_eval=(args.best_value == "exact" and not args.no_best_eval),

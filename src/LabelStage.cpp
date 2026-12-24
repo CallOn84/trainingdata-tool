@@ -294,8 +294,13 @@ int RunLabelling(const LabelPlan& plan) {
   if (result.failed > 0 && !plan.children[result.failed].log_path.empty()) {
     std::cerr << "Its output is in '" << plan.children[result.failed].log_path << "'." << std::endl;
   }
-  std::cerr << "Shards that were finished are kept. Run the same command again to "
-               "carry on."
-            << std::endl;
+  std::cerr << "Shards that were finished are kept. ";
+  if (result.message.empty()) {
+    // The labeller ended with an error of its own: running it again fails the same way.
+    std::cerr << "Fix the cause (shown above or in that log), then run the same command again to carry on.";
+  } else {
+    std::cerr << "Run the same command again to carry on.";
+  }
+  std::cerr << std::endl;
   return result.exit_code >= 1 && result.exit_code <= 255 ? result.exit_code : 1;
 }

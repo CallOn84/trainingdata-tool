@@ -84,5 +84,6 @@ def test_a_failing_labeller_stops_the_run_and_names_the_process(work):
     run, env = work
     failed = tool(run, env, "-eval", "net.pb.gz", "-eval-adapter", "stockfish", "-eval-workers", "2", "games.pgn")
     assert failed.returncode == 1
-    assert "Labelling stopped" in failed.stderr and "Run the same command again" in failed.stderr
+    assert "Labelling stopped" in failed.stderr and "Traceback" not in failed.stderr
+    assert "Fix the cause" in failed.stderr      # running it again would fail the same way
     assert not (run / "supervised-0").exists()

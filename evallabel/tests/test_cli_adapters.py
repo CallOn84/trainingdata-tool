@@ -36,3 +36,16 @@ def test_selfcheck_positions_carry_the_history_they_claim():
 def test_options_cannot_be_abbreviated(tmp_path, capsys):
     """trainingdata-tool refuses --workers and friends after `--` by their full names, so an abbreviation must not slip through."""
     assert "unrecognized arguments: --work" in fails(tmp_path, capsys, "--adapter", "stockfish", "--work", "2")
+
+
+def test_an_engine_that_cannot_be_used_ends_with_a_message_not_a_traceback(tmp_path, capsys, monkeypatch):
+    from evallabel import cli
+    from evallabel.adapters.uci import EngineOutputError
+
+    def refuse(name, **options):
+        raise EngineOutputError("this is a stock Stockfish")
+    monkeypatch.setattr(cli, "make_adapter", refuse)
+    pgn = tmp_path / "g.pgn"
+    pgn.write_text("1. e4 e5 *\n")
+    assert main(["label", "--adapter", "stockfish", "--pgn", str(pgn), "--out", str(tmp_path / "o")]) == 1
+    assert capsys.readouterr().err.strip() == "error: this is a stock Stockfish"
