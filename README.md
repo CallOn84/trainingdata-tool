@@ -45,7 +45,6 @@
         <li><a href="#basic-conversion">Basic Conversion</a></li>
         <li><a href="#annotations">Annotations</a></li>
         <li><a href="#progress-and-errors">Progress and Errors</a></li>
-        <li><a href="#layers">Layers</a></li>
         <li><a href="#options">Options</a></li>
       </ul>
     </li>
@@ -65,21 +64,20 @@ This version is a fork of the original tool by DanielUranga.
 
 ### Features
 
-- Outputs chunks in the V6 training data format, as one gzip file per game.
-- Optional policy and value annotations from Maia-3, Lc0 or Stockfish, merged into the chunks.
+- Outputs chunks in the V6 training data format as one game per file.
+- Optional policy and value annotations from a supported engine merged into the chunks.
 - Multithreading capabilities for faster processing.
 - Resume after a shutdown or crash.
 
 ### Built With
 
 - C++20 and CMake
-- [lc0](https://github.com/LeelaChessZero/lc0) for the board, the position encoder and the V6 training data format.
+- [lc0](https://github.com/LeelaChessZero/lc0) for the board, position encoder, V6 training data format, and `lc0-bindings`
 - [polyglot](https://github.com/DanielUranga/polyglot) for reading PGN.
 - [zlib](https://github.com/madler/zlib) for the gzip output
-- `python-chess` and `numpy` for the annotation stage
-- `torch` and the [Maia-3](https://github.com/CSSLab/maia3) package, for the Maia-3 layer
-- [lc0](https://github.com/LeelaChessZero/lc0) via `lc0-bindings` for the Lc0 layer
-- [Stockfish](https://github.com/official-stockfish/Stockfish) via a patch for the Stockfish layer
+- `python-chess` and `numpy` for `--annotate`
+- `torch` and the [Maia-3](https://github.com/CSSLab/maia3) package
+- A patched version of [Stockfish](https://github.com/official-stockfish/Stockfish)
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -149,7 +147,7 @@ In the event of a sudden interruption, running the same command allows you to co
 
 ### Annotations
 
-A separate annotation stage runs an engine over the PGN and writes shard files, each holding annotations of up to 10,000 games. Pass an engine to `--annotate` instead of a folder and the tool runs this stage itself, using the Python on `PATH`. With `--annotate`, the tool reads the shards and fills in the following fields:
+With `--annotate`, the tool reads the shards and fills in the following fields:
 
 | V6 field | Filled from |
 | --- | --- |
@@ -159,43 +157,25 @@ A separate annotation stage runs an engine over the PGN and writes shard files, 
 | `played_q`, `played_d` | The same for the position after the played move |
 | `best_q`, `best_d` | The same for the position after the engine's best move |
 
+`--annotate` runs through an abstraction layer, which turns each engine's output into the same shard format. The supported engines are `maia3`, `lc0`, and `stockfish`.
+
 All values are from the point of view of the side to move. A game with no record in the shards gets a one-hot record.
 
 The tool prints its progress as it runs.
 
 ### Progress and Errors
 
-Every 10 seconds the tool prints a progress line. The speed is the average of the last minute. The percentage and time left appear once a second thread has counted the games in the PGN. The count is for display only.
+The tool prints a progress line every 10 seconds. The speed is the average of the last minute. The percentage and time left appear once a second thread has counted the games in the PGN. The count is for display only.
 
 ```
 366000 / 1430294 games (25.6%), 550 games/s, ~32 min left.
 ```
 
-A game with an illegal move, or a move lc0 cannot match, is cut short: the positions before the bad move are kept and the rest is dropped. Each one prints a line, which is also added to `bad_moves.log`.
+A game with an illegal move, or a move Lc0 cannot match, is cut short: the positions before the bad move are kept and the rest is dropped. Each one prints a line, which is also added to `bad_moves.log`.
 
 ```
 Game 1204 cut short at ply 31 (30 positions kept): illegal move "Qxe5" [kept.pgn line 40117; White v Black, 2023.04.02, https://lichess.org/abc]
 ```
-
-### Layers
-
-| Layer | Source | Needs |
-| --- | --- | --- |
-| `maia3` | Maia-3 | `torch` and the Maia-3 package |
-| `lc0` | Lc0 | Prebuilt bindings from Release, and an NVIDIA GPU |
-| `stockfish` | Stockfish | A patched build of Stockfish from Release |
-
-Lc0 runs via a Python binding that allows a net to run inside a Python process and hands the GPU 256 positions per call. It officially supports lc0 v0.32.1 and should support all future public releases. If it doesn't, please [open an issue](https://github.com/CallOn84/trainingdata-tool/issues). It runs any net that lc0 can run, including Maia-1 nets.
-
-In a test of 8,540 positions, stock Lc0 over `uci` evaluates at most 407 positions per second (p/s) with eight processes, whilst Lc0 via the Python binding did about 17,300 p/s with six (~42.5x faster).
-
-Download `lc0-bindings` from [Releases](https://github.com/CallOn84/trainingdata-tool/releases). Unpack it and put the folder that contains `lczero/` on `PYTHONPATH`. Windows needs only the NVIDIA driver. Linux needs the CUDA 12 libraries on `LD_LIBRARY_PATH`. Both cover Python 3.10 to 3.14 and need a CPU with AVX2.
-
-It's recommended to run several processes at once.
-
-Stockfish runs through a special build that freezes its learned search tables. By doing so, the same test of 8,540 positions ran from 650 p/s with 4–6 engines + resets to about 4,500 p/s with 12 engines (~6.9x faster).
-
-Download the patched build from [Releases](https://github.com/CallOn84/trainingdata-tool/releases). Use `avx2` on a CPU with AVX2, otherwise `sse41-popcnt`. You can also build one yourself; head to [`annotate/stockfish/README.md`](annotate/stockfish/README.md) for more details.
 
 ### Options
 
@@ -203,16 +183,17 @@ Download the patched build from [Releases](https://github.com/CallOn84/trainingd
 trainingdata-tool [options] games.pgn [more.pgn ...]
 ```
 
-- `--annotate`, `-a`: merge annotations from an engine or a folder of shards. An engine's shards are written to `annotate-<pgn name>-<engine name>` in the current directory. Cannot be combined with `--lichess-mode`.
-- `--follow`, `-f`: only with `--annotate` and a folder of shards. Converts each game once its shard is finished, allowing you to run it while the annotation stage is still going.
+- `--annotate`, `-a`: merge annotations from an engine. An engine's shards are written to `annotate-<pgn name>-<engine name>`. Cannot be combined with `--lichess-mode`.
+- `--follow`, `-f`: only with `--annotate`. Converts each game once its shard is finished, allowing you to run it while annotating is still going.
 - `--annotate-alpha`: weight of the move that was played in the policy target from 0–1. The default is 0.5: probability split 50:50 between the played move and the engine.
-- `--annotate-layer`: layer for an engine: `auto-detect`, `maia3`, `lc0` or `stockfish`. The default is `auto-detect`, which chooses from the engine.
+- `--annotate-layer`: the abstraction layer for `--annotate` to use an engine. Options include `auto-detect`, `maia3`, `lc0` or `stockfish`. The default is `auto-detect`.
 - `--annotate-workers`: number of annotation processes for an engine, from 1 to 64. Default is 1 for Maia-3 and half the threads otherwise.
 - `--threads`, `-t`: number of worker threads, from 1 to 256. Default is the number of threads available.
 - `--log`, `-l`: where to list the games that were cut short by a bad move. Default `bad_moves.log` in the current directory.
-- `--files-per-dir`: Games per output directory. Default is 10000.
+- `--files-per-dir`: Games per output directory. Default is `10000`.
 - `--verbose`, `-v`: verbose mode.
-- `--help`, `-h`: list the command options.
+
+Use `--help` or `-h` for command options.
 
 A few command options from the original are kept as legacy options:
 
