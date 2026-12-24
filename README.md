@@ -14,9 +14,9 @@
   <p align="center">
     A tool to generate chunks from a PGN for supervised learning.
     <br />
-    <a href="https://github.com/CallOn84/trainingdata-tool/issues/new?annotations=bug">Report Bug</a>
+    <a href="https://github.com/CallOn84/trainingdata-tool/issues/new?labels=bug">Report Bug</a>
     &middot;
-    <a href="https://github.com/CallOn84/trainingdata-tool/issues/new?annotations=enhancement">Request Feature</a>
+    <a href="https://github.com/CallOn84/trainingdata-tool/issues/new?labels=enhancement">Request Feature</a>
   </p>
 </div>
 
