@@ -28,38 +28,38 @@
 #include "ChildProcess.h"
 #include "ConvertReport.h"
 #include "PGNGame.h"
-#include "EvalShards.h"
-#include "LabelStage.h"
+#include "AnnotationShards.h"
+#include "AnnotateStage.h"
 #include "TrainingDataWriter.h"
 
 constexpr size_t kDefaultFilesPerDir = 10000;
-// With no -max-games-to-convert the limit is this, which no input reaches. It
+// With no --max-games-to-convert the limit is this, which no input reaches. It
 // is a cap, never a target.
 constexpr int64_t kNoGameLimit = (std::numeric_limits<int64_t>::max)();
 // How often a progress line is printed. Fixed, not an option.
 constexpr std::chrono::milliseconds kProgressInterval(10000);
-const char *kDefaultErrorLog = "convert_errors.log";
+const char *kDefaultBadMoveLog = "bad_moves.log";
 
 inline bool file_exists(const std::string &name) {
   auto s = std::filesystem::status(name);
   return std::filesystem::is_regular_file(s);
 }
 
-struct EvalSettings {
-  EvalShards *shards = nullptr;  // null when -eval is not used
+struct AnnotationSettings {
+  AnnotationShards *shards = nullptr;  // null when --annotate is not used
   float alpha = 0.5f;
-  // With -follow the labelling stage may still be running: before a game is
-  // converted, wait until the shard that holds its labels is finished.
+  // With --follow the annotation stage may still be running: before a game is
+  // converted, wait until the shard that holds its annotations is finished.
   bool follow = false;
 };
 
-// How often -follow looks for new shards while it waits for one.
+// How often --follow looks for new shards while it waits for one.
 constexpr std::chrono::milliseconds kFollowPoll(2000);
 
-std::string format_eval_stats(const EvalShards &shards) {
-  const EvalStats stats = shards.stats();
+std::string format_annotation_stats(const AnnotationShards &shards) {
+  const AnnotationStats stats = shards.stats();
   std::ostringstream out;
-  out << "Eval labels: " << stats.games_applied << " games applied, "
+  out << "Annotations: " << stats.games_applied << " games applied, "
       << stats.games_fallback() << " kept the one-hot record (no record "
       << stats.games_no_record << ", ply count "
       << stats.games_ply_count_mismatch << ", move hash "
@@ -70,20 +70,20 @@ std::string format_eval_stats(const EvalShards &shards) {
   return out.str();
 }
 
-// The line shown while -follow waits for the shard that holds the labels of
+// The line shown while --follow waits for the shard that holds the annotations of
 // game @ordinal.
-std::string format_waiting_line(const EvalShards &shards, uint32_t ordinal) {
+std::string format_waiting_line(const AnnotationShards &shards, uint32_t ordinal) {
   const uint32_t per_shard = shards.shard_games();
   char name[32];
-  std::snprintf(name, sizeof(name), "eval_%09u.bin",
+  std::snprintf(name, sizeof(name), "annotate_%09u.bin",
                 ordinal / per_shard * per_shard);
   return "Waiting for " + std::string(name) + " (game " +
-         std::to_string(ordinal) + ") from the labelling stage.";
+         std::to_string(ordinal) + ") from the annotation stage.";
 }
 
 // One line that says which game was cut short, why, and where to find it.
 // @game_index is the number of the game's output file (and of its record in
-// the eval shards), counting from 0.
+// the annotation shards), counting from 0.
 std::string format_problem(size_t game_index, const std::string &pgn_file_name,
                            const PGNGame &game, const GameProblem &problem) {
   std::ostringstream out;
@@ -109,7 +109,7 @@ struct ConvertSummary {
   double seconds = 0.0;
 };
 
-void print_summary(ReportSink &sink, const EvalSettings &eval,
+void print_summary(ReportSink &sink, const AnnotationSettings &annotation,
                    const ConvertSummary &summary) {
   const size_t converted = summary.games_read - summary.skipped;
   std::ostringstream line;
@@ -139,7 +139,7 @@ void print_summary(ReportSink &sink, const EvalSettings &eval,
   } else {
     sink.Line("No game was cut short.");
   }
-  if (eval.shards) sink.Line(format_eval_stats(*eval.shards));
+  if (annotation.shards) sink.Line(format_annotation_stats(*annotation.shards));
 }
 
 // A game waiting for a worker, with its position in the input PGN.
@@ -203,7 +203,7 @@ class JobQueue {
 };
 
 // Converts the games of one PGN. One thread reads the file, @threads workers
-// turn games into chunks, add the -eval labels and write the gzip files. The
+// turn games into chunks, add the --annotate annotations and write the gzip files. The
 // file of a game is named after the game's position in the input, so the output
 // does not depend on the number of threads or on which worker finishes first.
 // With one thread everything happens on the calling thread.
@@ -215,7 +215,7 @@ class JobQueue {
 // At most @max_games games are read from the file. Returns the number of games
 // read from this file, @skipped_games of them without work.
 size_t convert_games(const std::string &pgn_file_name, Options options,
-                     TrainingDataWriter &writer, const EvalSettings &eval,
+                     TrainingDataWriter &writer, const AnnotationSettings &annotation,
                      ReportSink &sink, size_t threads, size_t first_file_index,
                      int64_t max_games, size_t *skipped_games) {
   const auto start_time = std::chrono::steady_clock::now();
@@ -232,8 +232,8 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
       sink.Problem(format_problem(first_file_index + job.id, pgn_file_name,
                                   job.game, problem));
     }
-    if (eval.shards) {
-      eval.shards->Apply(static_cast<uint32_t>(job.id), chunks, eval.alpha);
+    if (annotation.shards) {
+      annotation.shards->Apply(static_cast<uint32_t>(job.id), chunks, annotation.alpha);
     }
     if (!writer.WriteGame(first_file_index + job.id, chunks)) {
       ++without_positions;
@@ -245,8 +245,8 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
   // Prints a progress line every few seconds, until the function ends.
   ProgressMonitor monitor(
       sink, pgn_file_name, finished, max_games, kProgressInterval,
-      eval.shards ? std::function<std::string()>([&eval] {
-        return format_eval_stats(*eval.shards);
+      annotation.shards ? std::function<std::string()>([&annotation] {
+        return format_annotation_stats(*annotation.shards);
       })
                   : nullptr,
       &skipped);
@@ -292,11 +292,11 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
         ++skipped;
         continue;
       }
-      if (eval.follow) {
+      if (annotation.follow) {
         // The reader waits here while the workers finish what is queued.
-        eval.shards->WaitFor(
+        annotation.shards->WaitFor(
             static_cast<uint32_t>(job.id), kFollowPoll, [&](uint32_t ordinal) {
-              sink.Line(format_waiting_line(*eval.shards, ordinal));
+              sink.Line(format_waiting_line(*annotation.shards, ordinal));
             });
       }
       if (threads > 1) {
@@ -326,7 +326,7 @@ size_t convert_games(const std::string &pgn_file_name, Options options,
                         std::chrono::steady_clock::now() - start_time)
                         .count();
   *skipped_games = skipped;
-  print_summary(sink, eval, summary);
+  print_summary(sink, annotation, summary);
   return game_count;
 }
 
@@ -352,9 +352,9 @@ bool parse_whole_number(const char *text, unsigned long long min,
   return true;
 }
 
-bool is_help_option(const char *arg) {
-  return 0 == std::strcmp("-h", arg) || 0 == std::strcmp("-help", arg) ||
-         0 == std::strcmp("--help", arg);
+// True when @arg is the short or the long spelling of an option.
+bool is_option(const char *arg, const char *short_name, const char *long_name) {
+  return 0 == std::strcmp(short_name, arg) || 0 == std::strcmp(long_name, arg);
 }
 
 void print_usage(std::ostream &out) {
@@ -367,52 +367,52 @@ void print_usage(std::ostream &out) {
          "directory.\n"
          "\n"
          "Options:\n"
-         "  -eval <model or folder>  Merge engine labels into the training data. Needs\n"
-         "                           exactly one input PGN.\n"
-         "                           A model file (an lc0 net .pb.gz, a Maia-3\n"
-         "                           checkpoint .pt, or a Stockfish executable, or a\n"
-         "                           Maia-3 name such as maia3-79m): the tool runs the\n"
-         "                           labelling stage (evallabel/) first, into the\n"
-         "                           folder eval-<pgn name>-<adapter>, then converts.\n"
-         "                           Run the same command again to carry on.\n"
-         "                           A folder: use the finished eval_*.bin shards in\n"
-         "                           it (made earlier from the same PGN).\n"
-         "  -eval-alpha <0 to 1>     Weight of the played move in the policy target\n"
-         "                           with -eval (default 0.5).\n"
-         "  -eval-adapter <name>     With a model file: maia3, lc0-bindings or\n"
-         "                           stockfish. Default: chosen from the file.\n"
-         "  -eval-workers <1 to 64>  With a model file: labelling processes. Default:\n"
+         "  -a, --annotate <engine or folder>\n"
+         "                           Add engine annotations to the training data.\n"
+         "                           Needs exactly one input PGN.\n"
+         "                           An engine (an lc0 net .pb.gz, a Maia-3\n"
+         "                           checkpoint .pt or name such as maia3-79m, or a\n"
+         "                           Stockfish executable): the tool runs annotate/\n"
+         "                           first, writing shards to the folder\n"
+         "                           annotate-<pgn name>-<engine name> in the current\n"
+         "                           directory (about 190 GB for 14 million games),\n"
+         "                           then converts. Run the same command again to\n"
+         "                           carry on.\n"
+         "                           A folder: use the finished shards in it (made\n"
+         "                           earlier from the same PGN).\n"
+         "  --annotate-alpha <0 to 1>\n"
+         "                           Weight of the played move in the policy target\n"
+         "                           (default 0.5).\n"
+         "  --annotate-layer <name>  With an engine: auto-detect (default), maia3, lc0\n"
+         "                           or stockfish.\n"
+         "  --annotate-workers <1 to 64>\n"
+         "                           With an engine: annotation processes. Default:\n"
          "                           1 for maia3, else half the hardware threads.\n"
-         "  -eval-work <folder>      With a model file: the folder for the shards\n"
-         "                           (about 190 GB for 14 million games).\n"
-         "  -eval-python <program>   With a model file: the python to run (default\n"
-         "                           python on Windows, python3 elsewhere).\n"
-         "  -follow                  With an -eval folder: the labelling stage may\n"
-         "                           still be running. Convert each game when the\n"
-         "                           shard that holds its labels is finished, and wait\n"
-         "                           for it when it is not.\n"
-         "  --                       Everything after it goes to the labelling stage,\n"
-         "                           for example: -- --batch-size 128 --depth 2\n"
-         "  -threads <1 to 256>      Worker threads (default: all hardware threads).\n"
-         "  -error-log <file>        Where to list games cut short by a bad move\n"
-         "                           (default convert_errors.log).\n"
-         "  -files-per-dir <number>  Games per output directory (default 10000).\n"
-         "  -v                       Verbose mode; runs on one thread.\n"
-         "  -h, -help, --help        Show this text.\n"
+         "  -f, --follow             With a folder: another command may still be\n"
+         "                           writing the shards. Convert each game when its\n"
+         "                           shard is finished, and wait when it is not.\n"
+         "  --                       Everything after it goes to annotate/, for\n"
+         "                           example: -- --batch-size 128 --depth 2\n"
+         "  -t, --threads <1 to 256> Worker threads (default: all hardware threads).\n"
+         "  -l, --log <file>         Where to list games cut short by a bad move\n"
+         "                           (default bad_moves.log).\n"
+         "  --files-per-dir <number> Games per output directory (default 10000).\n"
+         "  -v, --verbose            Verbose mode; runs on one thread.\n"
+         "  -h, --help               Show this text.\n"
          "\n"
          "Legacy options, kept from the original tool and not needed for normal\n"
          "use:\n"
-         "  -lichess-mode            Take the value target from Stockfish evaluations\n"
+         "  --lichess-mode            Take the value target from Stockfish evaluations\n"
          "                           in Lichess PGN comments. Cannot be combined with\n"
-         "                           -eval.\n"
-         "  -max-games-to-convert <number>\n"
+         "                           --annotate.\n"
+         "  --max-games-to-convert <number>\n"
          "                           Stop after this many games from each input PGN.\n";
 }
 
 // Everything that changes what the files hold, written to the run file so that
 // a folder is only carried on with the same settings.
 std::string format_run_settings(const Options &options,
-                                const EvalSettings &eval, size_t files_per_dir,
+                                const AnnotationSettings &annotation, size_t files_per_dir,
                                 int64_t max_games,
                                 const std::vector<std::string> &inputs) {
   std::ostringstream settings;
@@ -425,10 +425,10 @@ std::string format_run_settings(const Options &options,
     settings << max_games;
   }
   settings << "\n";
-  if (eval.shards) {
-    settings << "eval-alpha " << eval.alpha << "\n";
+  if (annotation.shards) {
+    settings << "annotate-alpha " << annotation.alpha << "\n";
   } else {
-    settings << "eval-alpha none\n";
+    settings << "annotate-alpha none\n";
   }
   for (const std::string &input : inputs) {
     std::error_code size_error;
@@ -458,19 +458,19 @@ int main(int argc, char *argv[]) {
   lczero::InitializeMagicBitboards();
   polyglot_init();
   Options options;
-  EvalSettings eval;
+  AnnotationSettings annotation;
   size_t files_per_dir = kDefaultFilesPerDir;
   int64_t max_games = kNoGameLimit;
-  std::string eval_path;
-  LabelRequest label;
-  bool label_option_given = false;
-  std::string error_log_path = kDefaultErrorLog;
+  std::string annotate_path;
+  AnnotateRequest request;
+  bool annotate_option_given = false;
+  std::string log_path = kDefaultBadMoveLog;
   bool alpha_given = false;
   bool follow = false;
   size_t threads = std::max(1u, std::thread::hardware_concurrency());
   for (int idx = 1; idx < argc; ++idx) {
     if (0 == std::strcmp("--", argv[idx])) break;
-    if (is_help_option(argv[idx])) {
+    if (is_option(argv[idx], "-h", "--help")) {
       print_usage(std::cout);
       return 0;
     }
@@ -480,94 +480,85 @@ int main(int argc, char *argv[]) {
     const char *arg = argv[idx];
     unsigned long long number = 0;
     if (0 == std::strcmp("--", arg)) {
-      for (++idx; idx < argc; ++idx) label.extra_args.push_back(argv[idx]);
-      label_option_given = true;
-    } else if (0 == std::strcmp("-v", arg)) {
+      for (++idx; idx < argc; ++idx) request.extra_args.push_back(argv[idx]);
+      annotate_option_given = true;
+    } else if (is_option(arg, "-v", "--verbose")) {
       std::cout << "Verbose mode ON" << std::endl;
       options.verbose = true;
-    } else if (0 == std::strcmp("-lichess-mode", arg)) {
+    } else if (0 == std::strcmp("--lichess-mode", arg)) {
       std::cout << "Lichess mode ON" << std::endl;
-      std::cout << "Note: -lichess-mode is a legacy option, kept from the "
+      std::cout << "Note: --lichess-mode is a legacy option, kept from the "
                    "original tool."
                 << std::endl;
       options.lichess_mode = true;
-    } else if (0 == std::strcmp("-files-per-dir", arg)) {
+    } else if (0 == std::strcmp("--files-per-dir", arg)) {
       const char *value = option_value(argc, argv, idx);
       if (!value) return 1;
       if (!parse_whole_number(value, 1, UINT32_MAX, &number)) {
-        std::cerr << "-files-per-dir must be a whole number of at least 1, got '"
+        std::cerr << "--files-per-dir must be a whole number of at least 1, got '"
                   << value << "'." << std::endl;
         return 1;
       }
       files_per_dir = static_cast<size_t>(number);
       std::cout << "Max files per directory set to: " << files_per_dir
                 << std::endl;
-    } else if (0 == std::strcmp("-max-games-to-convert", arg)) {
+    } else if (0 == std::strcmp("--max-games-to-convert", arg)) {
       const char *value = option_value(argc, argv, idx);
       if (!value) return 1;
       if (!parse_whole_number(value, 1, INT64_MAX, &number)) {
-        std::cerr << "-max-games-to-convert must be a whole number of at least "
+        std::cerr << "--max-games-to-convert must be a whole number of at least "
                      "1, got '"
                   << value << "'." << std::endl;
         return 1;
       }
       max_games = static_cast<int64_t>(number);
       std::cout << "Max games to convert set to: " << max_games << std::endl;
-      std::cout << "Note: -max-games-to-convert is a legacy option; the tool "
+      std::cout << "Note: --max-games-to-convert is a legacy option; the tool "
                    "normally converts every game."
                 << std::endl;
-    } else if (0 == std::strcmp("-error-log", arg)) {
+    } else if (is_option(arg, "-l", "--log")) {
       const char *value = option_value(argc, argv, idx);
       if (!value) return 1;
-      error_log_path = value;
-    } else if (0 == std::strcmp("-threads", arg)) {
+      log_path = value;
+    } else if (is_option(arg, "-t", "--threads")) {
       const char *value = option_value(argc, argv, idx);
       if (!value) return 1;
       if (!parse_whole_number(value, 1, 256, &number)) {
-        std::cerr << "-threads must be a whole number from 1 to 256, got '"
+        std::cerr << "--threads must be a whole number from 1 to 256, got '"
                   << value << "'." << std::endl;
         return 1;
       }
       threads = static_cast<size_t>(number);
-    } else if (0 == std::strcmp("-eval", arg)) {
+    } else if (is_option(arg, "-a", "--annotate")) {
       const char *value = option_value(argc, argv, idx);
       if (!value) return 1;
-      eval_path = value;
-    } else if (0 == std::strcmp("-eval-adapter", arg)) {
+      annotate_path = value;
+    } else if (0 == std::strcmp("--annotate-layer", arg)) {
       const char *value = option_value(argc, argv, idx);
       if (!value) return 1;
-      label.adapter = value;
-      label_option_given = true;
-    } else if (0 == std::strcmp("-eval-workers", arg)) {
+      // An empty name means the tool looks at the engine to choose.
+      request.layer = std::strcmp(value, "auto-detect") == 0 ? "" : value;
+      annotate_option_given = true;
+    } else if (0 == std::strcmp("--annotate-workers", arg)) {
       const char *value = option_value(argc, argv, idx);
       if (!value) return 1;
       if (!parse_whole_number(value, 1, 64, &number)) {
-        std::cerr << "-eval-workers must be a whole number from 1 to 64, got '"
+        std::cerr << "--annotate-workers must be a whole number from 1 to 64, got '"
                   << value << "'." << std::endl;
         return 1;
       }
-      label.workers = static_cast<size_t>(number);
-      label_option_given = true;
-    } else if (0 == std::strcmp("-eval-work", arg)) {
-      const char *value = option_value(argc, argv, idx);
-      if (!value) return 1;
-      label.work_dir = value;
-      label_option_given = true;
-    } else if (0 == std::strcmp("-eval-python", arg)) {
-      const char *value = option_value(argc, argv, idx);
-      if (!value) return 1;
-      label.python = value;
-      label_option_given = true;
-    } else if (0 == std::strcmp("-follow", arg)) {
+      request.workers = static_cast<size_t>(number);
+      annotate_option_given = true;
+    } else if (is_option(arg, "-f", "--follow")) {
       follow = true;
-    } else if (0 == std::strcmp("-eval-alpha", arg)) {
+    } else if (0 == std::strcmp("--annotate-alpha", arg)) {
       const char *value = option_value(argc, argv, idx);
       if (!value) return 1;
       char *end = nullptr;
-      eval.alpha = std::strtof(value, &end);
-      if (end == value || *end != '\0' || !(eval.alpha >= 0.0f) ||
-          !(eval.alpha <= 1.0f)) {
-        std::cerr << "-eval-alpha must be a number from 0 to 1, got '" << value
+      annotation.alpha = std::strtof(value, &end);
+      if (end == value || *end != '\0' || !(annotation.alpha >= 0.0f) ||
+          !(annotation.alpha <= 1.0f)) {
+        std::cerr << "--annotate-alpha must be a number from 0 to 1, got '" << value
                   << "'." << std::endl;
         return 1;
       }
@@ -591,80 +582,80 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  std::unique_ptr<EvalShards> owned_shards;
-  if (!eval_path.empty()) {
+  std::unique_ptr<AnnotationShards> owned_shards;
+  if (!annotate_path.empty()) {
     if (options.lichess_mode) {
-      std::cerr << "-eval cannot be combined with -lichess-mode: both set the "
+      std::cerr << "--annotate cannot be combined with --lichess-mode: both set the "
                    "value targets."
                 << std::endl;
       return 1;
     }
     if (inputs.size() != 1) {
-      std::cerr << "-eval needs exactly one input PGN, the file the labels "
+      std::cerr << "--annotate needs exactly one input PGN, the file the annotations "
                    "were made from, but "
                 << inputs.size() << " were given." << std::endl;
       return 1;
     }
-    // A folder holds finished shards. Anything else is a model: the labelling
+    // A folder holds finished shards. Anything else is a model: the annotation
     // stage runs first and writes the shards the conversion then reads.
-    std::string shard_folder = eval_path;
-    if (std::filesystem::is_directory(eval_path)) {
-      if (label_option_given) {
-        std::cerr << "-eval-adapter, -eval-workers, -eval-work, -eval-python "
-                     "and '--' apply only when -eval is a model file, and '"
-                  << eval_path << "' is a folder of shards." << std::endl;
+    std::string shard_folder = annotate_path;
+    if (std::filesystem::is_directory(annotate_path)) {
+      if (annotate_option_given) {
+        std::cerr << "--annotate-layer, --annotate-workers and '--' apply only "
+                     "when --annotate is an engine, and '"
+                  << annotate_path << "' is a folder of shards." << std::endl;
         return 1;
       }
     } else {
       if (follow) {
-        std::cerr << "-follow is for shards that another command is writing. "
-                     "With a model file the tool labels first and converts "
+        std::cerr << "--follow is for shards that another command is writing. "
+                     "With a model file the tool annotates first and converts "
                      "after, so leave it out."
                   << std::endl;
         return 1;
       }
-      label.model = eval_path;
-      label.pgn = inputs[0];
-      label.max_games = max_games == kNoGameLimit ? -1 : max_games;
-      label.program_folder = ExecutableFolder(argv[0]);
-      const LabelPlan plan = PlanLabelling(label);
+      request.model = annotate_path;
+      request.pgn = inputs[0];
+      request.max_games = max_games == kNoGameLimit ? -1 : max_games;
+      request.program_folder = ExecutableFolder(argv[0]);
+      const AnnotatePlan plan = PlanAnnotation(request);
       if (!plan.error.empty()) {
         std::cerr << plan.error << std::endl;
         return 1;
       }
-      const int status = RunLabelling(plan);
+      const int status = RunAnnotation(plan);
       if (status != 0) return status;
       shard_folder = plan.work_dir;
     }
     try {
-      owned_shards = std::make_unique<EvalShards>(shard_folder, follow);
+      owned_shards = std::make_unique<AnnotationShards>(shard_folder, follow);
     } catch (const std::exception &e) {
       std::cerr << e.what() << std::endl;
       return 1;
     }
     if (follow && owned_shards->shard_games() == 0) {
-      std::cerr << "-follow needs manifest.json with \"shard_games\" in '"
+      std::cerr << "--follow needs manifest.json with \"shard_games\" in '"
                 << shard_folder
-                << "'; the labelling stage writes it when it starts."
+                << "'; the annotation stage writes it when it starts."
                 << std::endl;
       return 1;
     }
-    eval.shards = owned_shards.get();
-    eval.follow = follow;
-    std::cout << "Eval labels: " << owned_shards->shard_count() << " shards in '"
-              << shard_folder << "', alpha " << eval.alpha
-              << (follow ? ", following the labelling stage" : "")
+    annotation.shards = owned_shards.get();
+    annotation.follow = follow;
+    std::cout << "Annotations: " << owned_shards->shard_count() << " shards in '"
+              << shard_folder << "', alpha " << annotation.alpha
+              << (follow ? ", following the annotation stage" : "")
               << std::endl;
   } else if (alpha_given) {
-    std::cerr << "-eval-alpha needs -eval." << std::endl;
+    std::cerr << "--annotate-alpha needs --annotate." << std::endl;
     return 1;
-  } else if (label_option_given) {
-    std::cerr << "-eval-adapter, -eval-workers, -eval-work, -eval-python and "
-                 "'--' need -eval with a model file."
+  } else if (annotate_option_given) {
+    std::cerr << "--annotate-layer, --annotate-workers and '--' need "
+                 "--annotate with an engine."
               << std::endl;
     return 1;
   } else if (follow) {
-    std::cerr << "-follow needs -eval." << std::endl;
+    std::cerr << "--follow needs --annotate." << std::endl;
     return 1;
   }
 
@@ -679,7 +670,7 @@ int main(int argc, char *argv[]) {
   // of restarting at game_000000.gz for each PGN.
   TrainingDataWriter writer(files_per_dir);
   const TrainingDataWriter::PrepareResult prepared = writer.Prepare(
-      format_run_settings(options, eval, files_per_dir, max_games, inputs));
+      format_run_settings(options, annotation, files_per_dir, max_games, inputs));
   if (!prepared.error.empty()) {
     std::cerr << prepared.error << std::endl;
     return 1;
@@ -687,13 +678,13 @@ int main(int argc, char *argv[]) {
   print_resume_note(prepared);
   std::unique_ptr<ReportSink> sink;
   try {
-    sink = std::make_unique<ReportSink>(error_log_path);
+    sink = std::make_unique<ReportSink>(log_path);
   } catch (const std::exception &e) {
     std::cerr << e.what() << std::endl;
     return 1;
   }
   std::cout << "Games cut short by a bad move are listed here and in '"
-            << error_log_path << "'." << std::endl;
+            << log_path << "'." << std::endl;
   size_t games_before = 0;
   size_t games_converted = 0;
   try {
@@ -702,7 +693,7 @@ int main(int argc, char *argv[]) {
         std::cout << "Opening \'" << input << "\'" << std::endl;
       }
       size_t skipped = 0;
-      const size_t games = convert_games(input, options, writer, eval, *sink,
+      const size_t games = convert_games(input, options, writer, annotation, *sink,
                                          threads, games_before, max_games,
                                          &skipped);
       games_before += games;
@@ -714,9 +705,9 @@ int main(int argc, char *argv[]) {
     return 1;
   }
   // A run that found everything finished converted nothing, and that is fine.
-  if (eval.shards && games_converted > 0 &&
-      eval.shards->stats().games_applied == 0) {
-    std::cerr << "No game got eval labels. Were the shards made from this PGN?"
+  if (annotation.shards && games_converted > 0 &&
+      annotation.shards->stats().games_applied == 0) {
+    std::cerr << "No game got annotations. Were the shards made from this PGN?"
               << std::endl;
     return 2;
   }

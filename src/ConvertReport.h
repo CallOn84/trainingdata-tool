@@ -62,7 +62,7 @@ class ProgressMonitor {
  public:
   // @max_games is the cap on games for this file (the count never exceeds it).
   // @every_minute, when set, returns an extra line that is printed about once a
-  // minute, for example the eval label statistics.
+  // minute, for example the annotation statistics.
   // @skipped, when set, counts games that need no work because an earlier run
   // finished them. They count towards the percentage but not towards the speed.
   ProgressMonitor(ReportSink& sink, const std::string& pgn_path,

@@ -1,5 +1,5 @@
-# Builds Stockfish with evallabel/stockfish/sf-nolearn.patch applied and publishes the executables as a GitHub release,
-# so nobody has to compile Stockfish to use the `stockfish` labelling adapter.
+# Builds Stockfish with annotate/stockfish/sf-nolearn.patch applied and publishes the executables as a GitHub release,
+# so nobody has to compile Stockfish to use the `stockfish` annotation layer.
 #
 # The source is the official Stockfish tag plus the 3-line patch. There is no Stockfish fork to keep up to date.
 #
@@ -29,11 +29,11 @@ on:
     - cron: "17 5 * * 1"
   push:
     paths:
-      - evallabel/stockfish/sf-nolearn.patch
+      - annotate/stockfish/sf-nolearn.patch
       - .github/workflows/stockfish-frozen.yml
   pull_request:
     paths:
-      - evallabel/stockfish/sf-nolearn.patch
+      - annotate/stockfish/sf-nolearn.patch
       - .github/workflows/stockfish-frozen.yml
 
 permissions:
@@ -120,8 +120,8 @@ jobs:
         run: |
           set -euo pipefail
           git clone --depth 1 --branch "$TAG" "$STOCKFISH_REPO" sf
-          if ! git -C sf apply ../tool/evallabel/stockfish/sf-nolearn.patch; then
-            echo "::error::evallabel/stockfish/sf-nolearn.patch does not apply to Stockfish $TAG. Update the patch (the function StatsEntry::operator<< in src/history.h probably changed)."
+          if ! git -C sf apply ../tool/annotate/stockfish/sf-nolearn.patch; then
+            echo "::error::annotate/stockfish/sf-nolearn.patch does not apply to Stockfish $TAG. Update the patch (the function StatsEntry::operator<< in src/history.h probably changed)."
             exit 1
           fi
           git -C sf diff --stat
@@ -153,7 +153,7 @@ jobs:
       - name: Check that the build keeps its tables frozen
         shell: bash
         env:
-          PYTHONPATH: tool/evallabel
+          PYTHONPATH: tool/annotate
         run: |
           set -euo pipefail
           if [ "${{ matrix.os }}" = windows ]; then
@@ -161,7 +161,7 @@ jobs:
           else
             exe="$PWD/sf/src/stockfish"
           fi
-          python -m evallabel.adapters.stockfish "$exe"
+          python -m annotate.layers.stockfish "$exe"
 
       - name: Name the executable
         shell: bash
@@ -206,20 +206,20 @@ jobs:
       - name: Collect the files
         run: |
           set -euo pipefail
-          cp tool/evallabel/stockfish/sf-nolearn.patch dist/
+          cp tool/annotate/stockfish/sf-nolearn.patch dist/
           curl -fsSL -o dist/Stockfish-Copying.txt "https://raw.githubusercontent.com/official-stockfish/Stockfish/$TAG/Copying.txt"
           (cd dist && sha256sum stockfish-frozen-* sf-nolearn.patch > sha256sums.txt && cat sha256sums.txt)
 
       - name: Write the release notes
         run: |
           cat > notes.md <<EOF
-          Stockfish ${TAG} with its learned tables switchable off, for the \`stockfish\` adapter of evallabel (trainingdata-tool).
+          Stockfish ${TAG} with its learned tables switchable off, for the \`stockfish\` layer of annotate (trainingdata-tool).
 
-          Use one of the executables with \`--engine PATH\`. The \`avx2\` files need a CPU with AVX2 (Intel Haswell and later, AMD Zen and later); \`sse41-popcnt\` is for older CPUs. To check any Stockfish executable, run \`python -m evallabel.adapters.stockfish PATH\`.
+          Use one of the executables with \`--engine PATH\`. The \`avx2\` files need a CPU with AVX2 (Intel Haswell and later, AMD Zen and later); \`sse41-popcnt\` is for older CPUs. To check any Stockfish executable, run \`python -m annotate.layers.stockfish PATH\`.
 
-          The engine behaves like the official Stockfish ${TAG} unless the environment variable \`SF_NOLEARN\` is set, which the adapter does.
+          The engine behaves like the official Stockfish ${TAG} unless the environment variable \`SF_NOLEARN\` is set, which the layer does.
 
-          Source (GPL-3.0): the official Stockfish source at tag \`${TAG}\` (https://github.com/official-stockfish/Stockfish/tree/${TAG}) with \`sf-nolearn.patch\` applied. The patch is attached and lives at \`evallabel/stockfish/sf-nolearn.patch\` in this repository (built from commit ${GITHUB_SHA}). Stockfish's licence text is attached as \`Stockfish-Copying.txt\`. Checksums are in \`sha256sums.txt\`.
+          Source (GPL-3.0): the official Stockfish source at tag \`${TAG}\` (https://github.com/official-stockfish/Stockfish/tree/${TAG}) with \`sf-nolearn.patch\` applied. The patch is attached and lives at \`annotate/stockfish/sf-nolearn.patch\` in this repository (built from commit ${GITHUB_SHA}). Stockfish's licence text is attached as \`Stockfish-Copying.txt\`. Checksums are in \`sha256sums.txt\`.
           EOF
           cat notes.md
 
@@ -251,5 +251,5 @@ jobs:
           title="Frozen Stockfish build failed for $TAG"
           open=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
           if [ -z "$open" ]; then
-            gh issue create --title "$title" --body "The weekly workflow could not build Stockfish $TAG with evallabel/stockfish/sf-nolearn.patch, or the build failed the frozen-tables check. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID . Until this is fixed, the newest release is for an older Stockfish."
+            gh issue create --title "$title" --body "The weekly workflow could not build Stockfish $TAG with annotate/stockfish/sf-nolearn.patch, or the build failed the frozen-tables check. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID . Until this is fixed, the newest release is for an older Stockfish."
           fi

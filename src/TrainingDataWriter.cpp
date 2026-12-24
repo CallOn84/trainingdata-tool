@@ -102,7 +102,10 @@ TrainingDataWriter::PrepareResult TrainingDataWriter::Prepare(
   // there is nothing to protect, so the file is simply written again.
   bool write_run_file = true;
   if (fs::exists(run_file)) {
-    const std::string before = ReadWholeFile(run_file);
+    std::string before = ReadWholeFile(run_file);
+    // Earlier versions called this setting "eval-alpha".
+    const size_t old_name = before.find("eval-alpha ");
+    if (old_name != std::string::npos) before.replace(old_name, 4, "annotate");
     if (before == settings) {
       write_run_file = false;
     } else if (!finished_directories_.empty()) {

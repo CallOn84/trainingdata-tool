@@ -33,7 +33,7 @@ struct ChildResult {
 // While the programs run, Ctrl+C does not end this tool: the programs get it
 // from the console and end themselves, and this function returns the failure.
 //
-// The programs end with this tool, also when it is killed: a labelling run that
+// The programs end with this tool, also when it is killed: an annotation run that
 // outlives the tool would keep the GPU busy with nobody to read its output.
 ChildResult RunChildren(
     const std::vector<ChildSpec>& specs,

@@ -1,5 +1,5 @@
-# Builds the Python bindings of lc0 (the `lczero` module that the `lc0-bindings` labelling adapter imports) and
-# publishes them as a GitHub release, so nobody has to compile lc0 to use the adapter.
+# Builds the Python bindings of lc0 (the `lczero` module that the `lc0` annotation layer imports) and
+# publishes them as a GitHub release, so nobody has to compile lc0 to use the layer.
 #
 # The source is the official lc0 tag. Nothing is patched. The bindings are not part of lc0's own releases, which is the
 # only reason this workflow exists.
@@ -8,7 +8,7 @@
 #   yet, the workflow builds, checks and publishes one. When the build or the check fails, nothing is published and the
 #   run fails (and opens an issue if issues are enabled), which is the signal to look at the new lc0 version.
 # * Manual (workflow_dispatch): build a chosen tag, and publish it unless `release` is off.
-# * Push or pull request that touches this file or the adapter: build and check one Python version, publish nothing.
+# * Push or pull request that touches this file or the layer: build and check one Python version, publish nothing.
 #
 # Release tag: lc0-bindings-<official tag>, for example lc0-bindings-v0.32.1.
 # The release holds one archive with a `lczero` folder: an empty __init__.py plus one compiled module per Python version
@@ -44,11 +44,11 @@ on:
   push:
     paths:
       - .github/workflows/lc0-bindings.yml
-      - evallabel/evallabel/adapters/lc0_bindings.py
+      - annotate/annotate/layers/lc0.py
   pull_request:
     paths:
       - .github/workflows/lc0-bindings.yml
-      - evallabel/evallabel/adapters/lc0_bindings.py
+      - annotate/annotate/layers/lc0.py
 
 permissions:
   contents: read
@@ -62,7 +62,7 @@ env:
   LC0_REPO: https://github.com/LeelaChessZero/lc0.git
   CUDA_VERSION: "12-9"
   CUDA_DIR: /usr/local/cuda-12.9
-  # A small net (1.3 MB) for the check that runs the adapter on the new module.
+  # A small net (1.3 MB) for the check that runs the layer on the new module.
   # NVIDIA's network installer; it downloads only the parts that are asked for.
   CUDA_WINDOWS_INSTALLER: https://developer.download.nvidia.com/compute/cuda/12.9.0/network_installers/cuda_12.9.0_windows_network.exe
   CHECK_NET: https://raw.githubusercontent.com/CSSLab/maia-chess/master/maia_weights/maia-1100.pb.gz
@@ -201,7 +201,7 @@ jobs:
           cp stage/lczero/backends.*.so dist/
           ls -l stage/lczero
 
-      - name: Check that CUDA is built in and the adapter runs
+      - name: Check that CUDA is built in and the layer runs
         env:
           STAGE: ${{ github.workspace }}/stage
           TOOL: ${{ github.workspace }}/tool
@@ -214,19 +214,19 @@ jobs:
             exit 1
           }
           curl -fsSL -o check-net.pb.gz "$CHECK_NET"
-          # The runner has no GPU, so the adapter runs on lc0's Eigen backend. Its own start-up check
+          # The runner has no GPU, so the layer runs on lc0's Eigen backend. Its own start-up check
           # (policy and value of a few positions, repeated in a different batch position) must pass.
           python -I - <<'PY'
           import os, sys
-          sys.path[:0] = [os.environ["STAGE"], os.path.join(os.environ["TOOL"], "evallabel")]
+          sys.path[:0] = [os.environ["STAGE"], os.path.join(os.environ["TOOL"], "annotate")]
           from lczero import backends
           names = backends.Backend.available_backends()
           print("backends:", names)
           if "cuda-fp16" not in names:
               print("::warning::cuda-fp16 is not in the backend list of this build")
-          from evallabel.adapters.lc0_bindings import Lc0BindingsAdapter
-          adapter = Lc0BindingsAdapter("check-net.pb.gz", backend="eigen")
-          print(adapter.identity())
+          from annotate.layers.lc0 import Lc0Layer
+          layer = Lc0Layer("check-net.pb.gz", backend="eigen")
+          print(layer.identity())
           PY
 
       - uses: actions/upload-artifact@v6
@@ -361,7 +361,7 @@ jobs:
             cp stage/lczero/*.dll dlls/
           fi
 
-      - name: Check that CUDA is built in and the adapter runs
+      - name: Check that CUDA is built in and the layer runs
         env:
           STAGE: ${{ github.workspace }}\stage
           TOOL: ${{ github.workspace }}\tool
@@ -377,18 +377,18 @@ jobs:
           if len(names) != 2:
               sys.exit("the module does not name both cudart and cublas, so the CUDA backend was left out of the build")
           PY
-          # The runner has no GPU, so the adapter runs on lc0's Eigen backend.
+          # The runner has no GPU, so the layer runs on lc0's Eigen backend.
           python -I - <<'PY'
           import os, sys
-          sys.path[:0] = [os.environ["STAGE"], os.path.join(os.environ["TOOL"], "evallabel")]
+          sys.path[:0] = [os.environ["STAGE"], os.path.join(os.environ["TOOL"], "annotate")]
           from lczero import backends
           names = backends.Backend.available_backends()
           print("backends:", names)
           if "cuda-fp16" not in names:
               print("::warning::cuda-fp16 is not in the backend list of this build")
-          from evallabel.adapters.lc0_bindings import Lc0BindingsAdapter
-          adapter = Lc0BindingsAdapter("check-net.pb.gz", backend="eigen")
-          print(adapter.identity())
+          from annotate.layers.lc0 import Lc0Layer
+          layer = Lc0Layer("check-net.pb.gz", backend="eigen")
+          print(layer.identity())
           PY
 
       - uses: actions/upload-artifact@v6
@@ -440,12 +440,12 @@ jobs:
       - name: Write the release notes
         run: |
           cat > notes.md <<EOF
-          The Python bindings of lc0 ${TAG} (the \`lczero\` module), for the \`lc0-bindings\` adapter of evallabel (trainingdata-tool). They are not part of lc0's own releases. The CUDA backends are built in, for Python 3.10, 3.11, 3.12, 3.13 and 3.14. The build needs a CPU with AVX2 (Intel Haswell and later, AMD Zen and later) and an NVIDIA driver.
+          The Python bindings of lc0 ${TAG} (the \`lczero\` module), for the \`lc0\` layer of annotate (trainingdata-tool). They are not part of lc0's own releases. The CUDA backends are built in, for Python 3.10, 3.11, 3.12, 3.13 and 3.14. The build needs a CPU with AVX2 (Intel Haswell and later, AMD Zen and later) and an NVIDIA driver.
 
           **Windows** (\`lc0-bindings-${TAG}-windows-x86_64.zip\`): the CUDA runtime and cuBLAS DLLs are inside the zip, so the CUDA toolkit is not needed. Unzip it, then in PowerShell:
           \`\`\`
           \$env:PYTHONPATH = "C:\\path\\to\\unzipped\\folder"   # the folder that CONTAINS lczero
-          python -m evallabel.cli label --pgn games.pgn --out labels --adapter lc0-bindings --weights net.pb.gz
+          python -m annotate.cli --pgn games.pgn --out annotations --layer lc0 --weights net.pb.gz
           \`\`\`
 
           **Linux** (\`lc0-bindings-${TAG}-linux-x86_64.tar.gz\`): built on Ubuntu 24.04, so it needs glibc 2.39 or newer. It needs the CUDA 12 runtime libraries (\`libcudart.so.12\`, \`libcublas.so.12\`) on \`LD_LIBRARY_PATH\`.
@@ -453,7 +453,7 @@ jobs:
           mkdir -p ~/lc0mod && tar -xzf lc0-bindings-${TAG}-linux-x86_64.tar.gz -C ~/lc0mod
           export PYTHONPATH=\$HOME/lc0mod
           export LD_LIBRARY_PATH=/usr/local/cuda/lib64:/usr/lib/wsl/lib
-          python -m evallabel.cli label --pgn games.pgn --out labels --adapter lc0-bindings --weights net.pb.gz
+          python -m annotate.cli --pgn games.pgn --out annotations --layer lc0 --weights net.pb.gz
           \`\`\`
 
           Source (GPL-3.0 with the lc0 CUDA exception): the official lc0 source at tag \`${TAG}\` (https://github.com/LeelaChessZero/lc0/tree/${TAG}), unmodified, built with the settings in \`.github/workflows/lc0-bindings.yml\` of this repository (commit ${GITHUB_SHA}). lc0's licence text is attached as \`lc0-COPYING.txt\`. The NVIDIA DLLs in the Windows zip are redistributed under the CUDA Toolkit licence agreement (Attachment A lists them as redistributable). Checksums are in \`sha256sums.txt\`.

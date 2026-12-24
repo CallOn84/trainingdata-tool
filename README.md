@@ -14,9 +14,9 @@
   <p align="center">
     A tool to generate chunks from a PGN for supervised learning.
     <br />
-    <a href="https://github.com/CallOn84/trainingdata-tool/issues/new?labels=bug">Report Bug</a>
+    <a href="https://github.com/CallOn84/trainingdata-tool/issues/new?annotations=bug">Report Bug</a>
     &middot;
-    <a href="https://github.com/CallOn84/trainingdata-tool/issues/new?labels=enhancement">Request Feature</a>
+    <a href="https://github.com/CallOn84/trainingdata-tool/issues/new?annotations=enhancement">Request Feature</a>
   </p>
 </div>
 
@@ -43,7 +43,7 @@
       <a href="#usage">Usage</a>
       <ul>
         <li><a href="#basic-conversion">Basic Conversion</a></li>
-        <li><a href="#evaluation-labels">Evaluation Labels</a></li>
+        <li><a href="#annotations">Annotations</a></li>
         <li><a href="#progress-and-errors">Progress and Errors</a></li>
         <li><a href="#layers">Layers</a></li>
         <li><a href="#options">Options</a></li>
@@ -66,7 +66,7 @@ This version is a fork of the original tool by DanielUranga.
 ### Features
 
 - Outputs chunks in the V6 training data format, as one gzip file per game.
-- Optional policy and value labels from Maia-3, Lc0 or Stockfish, merged into the chunks.
+- Optional policy and value annotations from Maia-3, Lc0 or Stockfish, merged into the chunks.
 - Multithreading capabilities for faster processing.
 - Resume after a shutdown or crash.
 
@@ -76,7 +76,7 @@ This version is a fork of the original tool by DanielUranga.
 - [lc0](https://github.com/LeelaChessZero/lc0) for the board, the position encoder and the V6 training data format.
 - [polyglot](https://github.com/DanielUranga/polyglot) for reading PGN.
 - [zlib](https://github.com/madler/zlib) for the gzip output
-- `python-chess` and `numpy` for the evaluation stage
+- `python-chess` and `numpy` for the annotation stage
 - `torch` and the [Maia-3](https://github.com/CSSLab/maia3) package, for the Maia-3 layer
 - [lc0](https://github.com/LeelaChessZero/lc0) via `lc0-bindings` for the Lc0 layer
 - [Stockfish](https://github.com/official-stockfish/Stockfish) via a patch for the Stockfish layer
@@ -111,7 +111,7 @@ cmake --build build -j
 
 The tool is found in `build/trainingdata-tool`.
 
-If you want to use the evaluation stage, see [`evallabel/README.md`](evallabel/README.md) for more details.
+If you want to use the annotation stage, see [`annotate/README.md`](annotate/README.md) for more details.
 
 ### Windows
 
@@ -128,7 +128,7 @@ cmake --build build --config Release
 
 The tool is found in `build\Release\trainingdata-tool.exe`.
 
-If you want to use the evaluation stage in either OS, see [`evallabel/README.md`](evallabel/README.md) for more details.
+If you want to use the annotation stage in either OS, see [`annotate/README.md`](annotate/README.md) for more details.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -143,17 +143,17 @@ Pass a PGN file and the tool writes one gzip file per game into the current dire
 trainingdata-tool test/2008_SCT_LadiesOpen.pgn
 ```
 
-The tool converts games on several worker threads. Set the number with `-threads`. The default is the number of hardware threads available.
+The tool converts games on several worker threads. Set the number with `--threads`. The default is the number of hardware threads available.
 
 In the event of a sudden interruption, running the same command allows you to continue where you left off. Finished output directories are kept and only the ones that are still open are redone. Use the same settings saved in `supervised-run.txt`.
 
-### Evaluation Labels
+### Annotations
 
-A separate evaluation stage runs an engine over the PGN and writes shard files, each holding labels of up to 10,000 games. Pass an engine to `-eval` instead of a folder and the tool runs this stage itself. With `-eval`, the tool reads the shards and fills in the following fields:
+A separate annotation stage runs an engine over the PGN and writes shard files, each holding annotations of up to 10,000 games. Pass an engine to `--annotate` instead of a folder and the tool runs this stage itself, using the Python on `PATH`. With `--annotate`, the tool reads the shards and fills in the following fields:
 
 | V6 field | Filled from |
 | --- | --- |
-| `probabilities` | The engine's probability for each legal move, blended with the played move by `-eval-alpha` |
+| `probabilities` | The engine's probability for each legal move, blended with the played move by `--annotate-alpha` |
 | `best_idx` | The engine's most probable move |
 | `root_q`, `root_d` | Win minus loss, and draw, of the position |
 | `played_q`, `played_d` | The same for the position after the played move |
@@ -171,7 +171,7 @@ Every 10 seconds the tool prints a progress line. The speed is the average of th
 366000 / 1430294 games (25.6%), 550 games/s, ~32 min left.
 ```
 
-A game with an illegal move, or a move lc0 cannot match, is cut short: the positions before the bad move are kept and the rest is dropped. Each one prints a line, which is also added to the error log.
+A game with an illegal move, or a move lc0 cannot match, is cut short: the positions before the bad move are kept and the rest is dropped. Each one prints a line, which is also added to `bad_moves.log`.
 
 ```
 Game 1204 cut short at ply 31 (30 positions kept): illegal move "Qxe5" [kept.pgn line 40117; White v Black, 2023.04.02, https://lichess.org/abc]
@@ -182,7 +182,7 @@ Game 1204 cut short at ply 31 (30 positions kept): illegal move "Qxe5" [kept.pgn
 | Layer | Source | Needs |
 | --- | --- | --- |
 | `maia3` | Maia-3 | `torch` and the Maia-3 package |
-| `lc0-bindings` | Lc0 | Prebuilt bindings from Release, and an NVIDIA GPU |
+| `lc0` | Lc0 | Prebuilt bindings from Release, and an NVIDIA GPU |
 | `stockfish` | Stockfish | A patched build of Stockfish from Release |
 
 Lc0 runs via a Python binding that allows a net to run inside a Python process and hands the GPU 256 positions per call. It officially supports lc0 v0.32.1 and should support all future public releases. If it doesn't, please [open an issue](https://github.com/CallOn84/trainingdata-tool/issues). It runs any net that lc0 can run, including Maia-1 nets.
@@ -195,7 +195,7 @@ It's recommended to run several processes at once.
 
 Stockfish runs through a special build that freezes its learned search tables. By doing so, the same test of 8,540 positions ran from 650 p/s with 4–6 engines + resets to about 4,500 p/s with 12 engines (~6.9x faster).
 
-Download the patched build from [Releases](https://github.com/CallOn84/trainingdata-tool/releases). Use `avx2` on a CPU with AVX2, otherwise `sse41-popcnt`. You can also build one yourself; head to [`evallabel/stockfish/README.md`](evallabel/stockfish/README.md) for more details.
+Download the patched build from [Releases](https://github.com/CallOn84/trainingdata-tool/releases). Use `avx2` on a CPU with AVX2, otherwise `sse41-popcnt`. You can also build one yourself; head to [`annotate/stockfish/README.md`](annotate/stockfish/README.md) for more details.
 
 ### Options
 
@@ -203,24 +203,21 @@ Download the patched build from [Releases](https://github.com/CallOn84/trainingd
 trainingdata-tool [options] games.pgn [more.pgn ...]
 ```
 
-- `-eval`: merge evaluation labels from an engine. Cannot be combined with `-lichess-mode`.
-- `-follow`: only with `-eval` and a folder of shards. Converts each game once its shard is finished, allowing you to run it while the evaluation stage is still going.
-- `-eval-alpha`: weight of the move that was played in the policy target from 0–1. The default is 0.5: probability split 50:50 between the played move and the engine.
-- `-eval-adapter`: layer for an engine: `maia3`, `lc0-bindings` or `stockfish`. By default it is chosen from the engine.
-- `-eval-workers`: number of labelling processes for an engine, from 1 to 64. Default is 1 for Maia-3 and half the threads otherwise.
-- `-eval-work`: folder for the shards the engine writes. Default is `eval-<pgn name>-<layer>` in the current directory.
-- `-eval-python`: Python program that runs the labelling stage. Default is `python` on Windows and `python3` elsewhere.
-- `-threads`: number of worker threads, from 1 to 256. Default is the number of threads available.
-- `-error-log`: where to list the games that were cut short by a bad move. Default `convert_errors.log` in the current directory.
-- `-files-per-dir`: Games per output directory. Default is 10000.
-- `-v`: verbose mode.
-
-Use `-h`, `-help`, `--help` for command options.
+- `--annotate`, `-a`: merge annotations from an engine or a folder of shards. An engine's shards are written to `annotate-<pgn name>-<engine name>` in the current directory. Cannot be combined with `--lichess-mode`.
+- `--follow`, `-f`: only with `--annotate` and a folder of shards. Converts each game once its shard is finished, allowing you to run it while the annotation stage is still going.
+- `--annotate-alpha`: weight of the move that was played in the policy target from 0–1. The default is 0.5: probability split 50:50 between the played move and the engine.
+- `--annotate-layer`: layer for an engine: `auto-detect`, `maia3`, `lc0` or `stockfish`. The default is `auto-detect`, which chooses from the engine.
+- `--annotate-workers`: number of annotation processes for an engine, from 1 to 64. Default is 1 for Maia-3 and half the threads otherwise.
+- `--threads`, `-t`: number of worker threads, from 1 to 256. Default is the number of threads available.
+- `--log`, `-l`: where to list the games that were cut short by a bad move. Default `bad_moves.log` in the current directory.
+- `--files-per-dir`: Games per output directory. Default is 10000.
+- `--verbose`, `-v`: verbose mode.
+- `--help`, `-h`: list the command options.
 
 A few command options from the original are kept as legacy options:
 
-- `-lichess-mode`: extract the Stockfish evaluation from Lichess commented games and use it as the value target. Games without comments are filtered out.
-- `-max-games-to-convert`: stop after this many games from each input PGN. By default there is no limit.
+- `--lichess-mode`: extract the Stockfish evaluation from Lichess commented games and use it as the value target. Games without comments are filtered out.
+- `--max-games-to-convert`: stop after this many games from each input PGN. By default there is no limit.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -258,7 +255,7 @@ You can contact me through the [Leela Chess Zero Discord server](https://discord
 
 - [DanielUranga/trainingdata-tool](https://github.com/DanielUranga/trainingdata-tool), the original tool this version is based on
 - [Leela Chess Zero](https://github.com/LeelaChessZero/lc0), for the training data format and the source files the tool builds on
-- [Maia-3](https://github.com/CSSLab/maia3), the model behind the labelling stage
+- [Maia-3](https://github.com/CSSLab/maia3), the model behind the annotation stage
 - [Stockfish](https://github.com/official-stockfish/Stockfish), the engine behind the Stockfish layer
 - [Lichess Elite Database](https://database.nikonoel.fr/), the games this version was made to convert
 - [Best-README-Template](https://github.com/othneildrew/Best-README-Template), the layout of this README
