@@ -25,9 +25,11 @@
 #include <thread>
 #include <vector>
 
+#include "ChildProcess.h"
 #include "ConvertReport.h"
 #include "PGNGame.h"
 #include "EvalShards.h"
+#include "LabelStage.h"
 #include "TrainingDataWriter.h"
 
 constexpr size_t kDefaultFilesPerDir = 10000;
@@ -365,15 +367,32 @@ void print_usage(std::ostream &out) {
          "directory.\n"
          "\n"
          "Options:\n"
-         "  -eval <folder>           Merge engine labels from the eval_*.bin shards in\n"
-         "                           this folder. Needs exactly one input PGN, the one\n"
-         "                           the shards were made from.\n"
+         "  -eval <model or folder>  Merge engine labels into the training data. Needs\n"
+         "                           exactly one input PGN.\n"
+         "                           A model file (an lc0 net .pb.gz, a Maia-3\n"
+         "                           checkpoint .pt, or a Stockfish executable, or a\n"
+         "                           Maia-3 name such as maia3-79m): the tool runs the\n"
+         "                           labelling stage (evallabel/) first, into the\n"
+         "                           folder eval-<pgn name>-<adapter>, then converts.\n"
+         "                           Run the same command again to carry on.\n"
+         "                           A folder: use the finished eval_*.bin shards in\n"
+         "                           it (made earlier from the same PGN).\n"
          "  -eval-alpha <0 to 1>     Weight of the played move in the policy target\n"
          "                           with -eval (default 0.5).\n"
-         "  -follow                  With -eval: the labelling stage may still be\n"
-         "                           running. Convert each game when the shard that\n"
-         "                           holds its labels is finished, and wait for it\n"
-         "                           when it is not.\n"
+         "  -eval-adapter <name>     With a model file: maia3, lc0-bindings or\n"
+         "                           stockfish. Default: chosen from the file.\n"
+         "  -eval-workers <1 to 64>  With a model file: labelling processes. Default:\n"
+         "                           1 for maia3, else half the hardware threads.\n"
+         "  -eval-work <folder>      With a model file: the folder for the shards\n"
+         "                           (about 190 GB for 14 million games).\n"
+         "  -eval-python <program>   With a model file: the python to run (default\n"
+         "                           python on Windows, python3 elsewhere).\n"
+         "  -follow                  With an -eval folder: the labelling stage may\n"
+         "                           still be running. Convert each game when the\n"
+         "                           shard that holds its labels is finished, and wait\n"
+         "                           for it when it is not.\n"
+         "  --                       Everything after it goes to the labelling stage,\n"
+         "                           for example: -- --batch-size 128 --depth 2\n"
          "  -threads <1 to 256>      Worker threads (default: all hardware threads).\n"
          "  -error-log <file>        Where to list games cut short by a bad move\n"
          "                           (default convert_errors.log).\n"
@@ -443,11 +462,14 @@ int main(int argc, char *argv[]) {
   size_t files_per_dir = kDefaultFilesPerDir;
   int64_t max_games = kNoGameLimit;
   std::string eval_path;
+  LabelRequest label;
+  bool label_option_given = false;
   std::string error_log_path = kDefaultErrorLog;
   bool alpha_given = false;
   bool follow = false;
   size_t threads = std::max(1u, std::thread::hardware_concurrency());
   for (int idx = 1; idx < argc; ++idx) {
+    if (0 == std::strcmp("--", argv[idx])) break;
     if (is_help_option(argv[idx])) {
       print_usage(std::cout);
       return 0;
@@ -457,7 +479,10 @@ int main(int argc, char *argv[]) {
   for (int idx = 1; idx < argc; ++idx) {
     const char *arg = argv[idx];
     unsigned long long number = 0;
-    if (0 == std::strcmp("-v", arg)) {
+    if (0 == std::strcmp("--", arg)) {
+      for (++idx; idx < argc; ++idx) label.extra_args.push_back(argv[idx]);
+      label_option_given = true;
+    } else if (0 == std::strcmp("-v", arg)) {
       std::cout << "Verbose mode ON" << std::endl;
       options.verbose = true;
     } else if (0 == std::strcmp("-lichess-mode", arg)) {
@@ -508,6 +533,31 @@ int main(int argc, char *argv[]) {
       const char *value = option_value(argc, argv, idx);
       if (!value) return 1;
       eval_path = value;
+    } else if (0 == std::strcmp("-eval-adapter", arg)) {
+      const char *value = option_value(argc, argv, idx);
+      if (!value) return 1;
+      label.adapter = value;
+      label_option_given = true;
+    } else if (0 == std::strcmp("-eval-workers", arg)) {
+      const char *value = option_value(argc, argv, idx);
+      if (!value) return 1;
+      if (!parse_whole_number(value, 1, 64, &number)) {
+        std::cerr << "-eval-workers must be a whole number from 1 to 64, got '"
+                  << value << "'." << std::endl;
+        return 1;
+      }
+      label.workers = static_cast<size_t>(number);
+      label_option_given = true;
+    } else if (0 == std::strcmp("-eval-work", arg)) {
+      const char *value = option_value(argc, argv, idx);
+      if (!value) return 1;
+      label.work_dir = value;
+      label_option_given = true;
+    } else if (0 == std::strcmp("-eval-python", arg)) {
+      const char *value = option_value(argc, argv, idx);
+      if (!value) return 1;
+      label.python = value;
+      label_option_given = true;
     } else if (0 == std::strcmp("-follow", arg)) {
       follow = true;
     } else if (0 == std::strcmp("-eval-alpha", arg)) {
@@ -555,21 +605,46 @@ int main(int argc, char *argv[]) {
                 << inputs.size() << " were given." << std::endl;
       return 1;
     }
-    if (std::filesystem::is_regular_file(eval_path)) {
-      std::cerr << "-eval takes the folder of finished eval_*.bin shards for "
-                   "now. Running a model from a file is not available yet."
-                << std::endl;
-      return 1;
+    // A folder holds finished shards. Anything else is a model: the labelling
+    // stage runs first and writes the shards the conversion then reads.
+    std::string shard_folder = eval_path;
+    if (std::filesystem::is_directory(eval_path)) {
+      if (label_option_given) {
+        std::cerr << "-eval-adapter, -eval-workers, -eval-work, -eval-python "
+                     "and '--' apply only when -eval is a model file, and '"
+                  << eval_path << "' is a folder of shards." << std::endl;
+        return 1;
+      }
+    } else {
+      if (follow) {
+        std::cerr << "-follow is for shards that another command is writing. "
+                     "With a model file the tool labels first and converts "
+                     "after, so leave it out."
+                  << std::endl;
+        return 1;
+      }
+      label.model = eval_path;
+      label.pgn = inputs[0];
+      label.max_games = max_games == kNoGameLimit ? -1 : max_games;
+      label.program_folder = ExecutableFolder(argv[0]);
+      const LabelPlan plan = PlanLabelling(label);
+      if (!plan.error.empty()) {
+        std::cerr << plan.error << std::endl;
+        return 1;
+      }
+      const int status = RunLabelling(plan);
+      if (status != 0) return status;
+      shard_folder = plan.work_dir;
     }
     try {
-      owned_shards = std::make_unique<EvalShards>(eval_path, follow);
+      owned_shards = std::make_unique<EvalShards>(shard_folder, follow);
     } catch (const std::exception &e) {
       std::cerr << e.what() << std::endl;
       return 1;
     }
     if (follow && owned_shards->shard_games() == 0) {
       std::cerr << "-follow needs manifest.json with \"shard_games\" in '"
-                << eval_path
+                << shard_folder
                 << "'; the labelling stage writes it when it starts."
                 << std::endl;
       return 1;
@@ -577,11 +652,16 @@ int main(int argc, char *argv[]) {
     eval.shards = owned_shards.get();
     eval.follow = follow;
     std::cout << "Eval labels: " << owned_shards->shard_count() << " shards in '"
-              << eval_path << "', alpha " << eval.alpha
+              << shard_folder << "', alpha " << eval.alpha
               << (follow ? ", following the labelling stage" : "")
               << std::endl;
   } else if (alpha_given) {
     std::cerr << "-eval-alpha needs -eval." << std::endl;
+    return 1;
+  } else if (label_option_given) {
+    std::cerr << "-eval-adapter, -eval-workers, -eval-work, -eval-python and "
+                 "'--' need -eval with a model file."
+              << std::endl;
     return 1;
   } else if (follow) {
     std::cerr << "-follow needs -eval." << std::endl;
