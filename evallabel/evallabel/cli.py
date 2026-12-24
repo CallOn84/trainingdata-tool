@@ -11,9 +11,9 @@ from .elo import parse_mode
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="evallabel")
+    ap = argparse.ArgumentParser(prog="evallabel", allow_abbrev=False)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    lab = sub.add_parser("label", help="label a PGN with an engine adapter and write eval shards")
+    lab = sub.add_parser("label", help="label a PGN with an engine adapter and write eval shards", allow_abbrev=False)
     lab.add_argument("--pgn", required=True)
     lab.add_argument("--out", required=True, help="folder for eval_<first game>.bin shards and manifest.json")
     lab.add_argument("--adapter", default="maia3", choices=list(ADAPTERS))

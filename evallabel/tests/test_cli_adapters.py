@@ -31,3 +31,8 @@ def test_selfcheck_positions_carry_the_history_they_claim():
     tail = played_position("e4 e5 Nf3 Nc6 Bb5".split(), history_plies=2)
     assert len(tail.history) == 3 and [m.uci() for m in tail.moves] == ["b8c6", "f1b5"]
     assert tail.history[-1].fen() == tail.board.fen()
+
+
+def test_options_cannot_be_abbreviated(tmp_path, capsys):
+    """trainingdata-tool refuses --workers and friends after `--` by their full names, so an abbreviation must not slip through."""
+    assert "unrecognized arguments: --work" in fails(tmp_path, capsys, "--adapter", "stockfish", "--work", "2")
