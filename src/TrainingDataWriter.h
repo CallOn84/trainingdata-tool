@@ -2,6 +2,7 @@
 #define TRAININGDATA_TOOL_TRAININGDATAWRITER_H
 
 #include <cstddef>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -9,6 +10,12 @@
 #include <vector>
 
 #include "trainingdata/trainingdata_v6.h"
+
+// How a finished block of games is left on disk.
+enum class ChunkExtension {
+  kGz,   // a directory, <dir_prefix><n>, of one .gz file per game
+  kTar,  // an uncompressed tar, <dir_prefix><n>.tar, of the same .gz files
+};
 
 // Writes the games of a run, one gzip file per game, and commits them one
 // directory at a time so that a run that was stopped can carry on.
@@ -18,9 +25,16 @@
 // into <dir_prefix><n>.tmp. When every game of the directory is done, the
 // folder is renamed to <dir_prefix><n>. A folder without ".tmp" is finished and
 // complete; one with ".tmp" was cut off and is thrown away at the next start.
+//
+// With ChunkExtension::kTar the block is packed into <dir_prefix><n>.tar when
+// its games are done, and the directory is removed. What is not finished yet
+// has a name starting with ".", which lczero-training does not read:
+// .<dir_prefix><n>.tmp for the directory and .<dir_prefix><n>.tar.tmp for the
+// tar being written.
 class TrainingDataWriter {
  public:
   explicit TrainingDataWriter(size_t files_per_directory,
+                              ChunkExtension extension = ChunkExtension::kGz,
                               std::string directory_prefix = "supervised-");
 
   struct PrepareResult {
@@ -69,9 +83,13 @@ class TrainingDataWriter {
  private:
   void EnsureDirectory(size_t directory_index, const std::string& directory);
   std::string DirectoryName(size_t directory_index) const;
+  // Where the games of a directory are written until it is committed.
+  std::string WorkDirectoryName(size_t directory_index) const;
   void Commit(size_t directory_index);
+  void CommitTar(size_t directory_index);
 
   const size_t max_files_per_directory;
+  const ChunkExtension extension_;
   const std::string dir_prefix;
   std::unordered_set<size_t> finished_directories_;  // set by Prepare only
   std::mutex directories_mutex_;

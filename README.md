@@ -144,7 +144,7 @@ If you want to use the annotation stage in either OS, see [`annotate/README.md`]
 
 ### Basic Conversion
 
-Pass a PGN file and the tool writes one gzip file per game into the current directory, as `supervised-<n>/game_<id>.gz`.
+Pass a PGN file and the tool writes one gzip file per game into the current directory, as `supervised-<n>/game_<id>.gz`. With `--extension tar`, each folder is packed into an uncompressed `supervised-<n>.tar` instead, which [lczero-training](https://github.com/LeelaChessZero/lczero-training) reads more efficiently.
 
 ```sh
 trainingdata-tool test/2008_SCT_LadiesOpen.pgn
@@ -152,7 +152,7 @@ trainingdata-tool test/2008_SCT_LadiesOpen.pgn
 
 The tool converts games on several worker threads. Set the number with `--threads`. The default is the number of hardware threads available.
 
-In the event of a sudden interruption, running the same command allows you to continue where you left off. Finished output directories are kept and only the ones that are still open are redone. Use the same settings saved in `supervised-run.txt`.
+In the event of a sudden interruption, running the same command allows you to continue where you left off. Finished output directories and `.tar` files are kept and only the ones that are still open are redone. Use the same settings saved in `supervised-run.txt`.
 
 ### Annotations
 
@@ -198,7 +198,8 @@ trainingdata-tool [options] games.pgn [more.pgn ...]
 - `--annotate-workers`: number of annotation processes for an engine, from 1 to 64. Default is 1 for Maia-3 and half the threads otherwise.
 - `--threads`, `-t`: number of worker threads, from 1 to 256. Default is the number of threads available.
 - `--log`, `-l`: where to list the games that were cut short by a bad move. Default `bad_moves.log` in the current directory.
-- `--files-per-dir`: Games per output directory. Default is `10000`.
+- `--extension`, `-e`: `gz` (default) or `tar`.
+- `--files-per-dir`: Games per output directory or `.tar` file. Default is `10000`.
 - `--verbose`, `-v`: verbose mode.
 
 Use `--help` or `-h` for command options.

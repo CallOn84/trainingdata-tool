@@ -358,10 +358,10 @@ void print_usage(std::ostream &out) {
   out << "Usage: trainingdata-tool [options] games.pgn [more.pgn ...]\n"
          "\n"
          "Converts PGN games to lc0 V6 training data, one gzip file per game in\n"
-         "supervised-<n>/ in the current directory. A directory is written as\n"
-         "supervised-<n>.tmp and renamed when it is complete, so running the same\n"
-         "command again in the same folder carries on after the last complete\n"
-         "directory.\n"
+         "supervised-<n>/ in the current directory, or packed into\n"
+         "supervised-<n>.tar with --extension tar. A directory or tar is given\n"
+         "that name only when it is complete, so running the same command again\n"
+         "in the same folder carries on after the last complete one.\n"
          "\n"
          "Options:\n"
          "  -a, --annotate <engine or folder>\n"
@@ -390,7 +390,12 @@ void print_usage(std::ostream &out) {
          "  -t, --threads <1 to 256> Worker threads (default: all hardware threads).\n"
          "  -l, --log <file>         Where to list games cut short by a bad move\n"
          "                           (default bad_moves.log).\n"
-         "  --files-per-dir <number> Games per output directory (default 10000).\n"
+         "  -e, --extension <gz or tar>\n"
+         "                           gz (default) writes folders of .gz files. tar\n"
+         "                           packs each folder into one uncompressed .tar,\n"
+         "                           which lczero-training reads more efficiently.\n"
+         "  --files-per-dir <number> Games per output directory or tar (default\n"
+         "                           10000).\n"
          "  -v, --verbose            Verbose mode; runs on one thread.\n"
          "  -h, --help               Show this text.\n"
          "\n"
@@ -407,7 +412,7 @@ void print_usage(std::ostream &out) {
 // a folder is only carried on with the same settings.
 std::string format_run_settings(const Options &options,
                                 const AnnotationSettings &annotation, size_t files_per_dir,
-                                int64_t max_games,
+                                ChunkExtension extension, int64_t max_games,
                                 const std::vector<std::string> &inputs) {
   std::ostringstream settings;
   settings << "files-per-dir " << files_per_dir << "\n"
@@ -424,6 +429,8 @@ std::string format_run_settings(const Options &options,
   } else {
     settings << "annotate-alpha none\n";
   }
+  // Left out for gz, so folders made before this option can be carried on.
+  if (extension == ChunkExtension::kTar) settings << "extension tar\n";
   for (const std::string &input : inputs) {
     std::error_code size_error;
     const auto size = std::filesystem::file_size(input, size_error);
@@ -434,17 +441,20 @@ std::string format_run_settings(const Options &options,
 }
 
 // Says what an earlier run left in the folder, when it left anything.
-void print_resume_note(const TrainingDataWriter::PrepareResult &prepared) {
+void print_resume_note(const TrainingDataWriter::PrepareResult &prepared,
+                       ChunkExtension extension) {
+  const char *finished =
+      extension == ChunkExtension::kTar ? ".tar files" : "directories";
   if (prepared.finished == 0 && prepared.removed == 0) return;
   std::cout << "Carrying on: " << prepared.finished
-            << " finished directories found";
+            << " finished " << finished << " found";
   if (prepared.finished > 0) {
     std::cout << " (" << prepared.first_finished << " to "
               << prepared.last_finished << ")";
   }
   std::cout << ", " << prepared.removed
-            << " unfinished removed. Games in finished directories are not "
-               "converted again."
+            << " unfinished removed. Games in finished " << finished
+            << " are not converted again."
             << std::endl;
 }
 
@@ -454,6 +464,7 @@ int main(int argc, char *argv[]) {
   Options options;
   AnnotationSettings annotation;
   size_t files_per_dir = kDefaultFilesPerDir;
+  ChunkExtension extension = ChunkExtension::kGz;
   int64_t max_games = kNoGameLimit;
   std::string annotate_path;
   AnnotateRequest request;
@@ -509,6 +520,18 @@ int main(int argc, char *argv[]) {
       std::cout << "Note: --max-games-to-convert is a legacy option; the tool "
                    "normally converts every game."
                 << std::endl;
+    } else if (is_option(arg, "-e", "--extension")) {
+      const char *value = option_value(argc, argv, idx);
+      if (!value) return 1;
+      if (std::strcmp(value, "gz") == 0) {
+        extension = ChunkExtension::kGz;
+      } else if (std::strcmp(value, "tar") == 0) {
+        extension = ChunkExtension::kTar;
+      } else {
+        std::cerr << "--extension must be gz or tar, got '" << value << "'."
+                  << std::endl;
+        return 1;
+      }
     } else if (is_option(arg, "-l", "--log")) {
       const char *value = option_value(argc, argv, idx);
       if (!value) return 1;
@@ -655,14 +678,15 @@ int main(int argc, char *argv[]) {
 
   // One writer for every input file, and file numbers keep counting up instead
   // of restarting at game_000000.gz for each PGN.
-  TrainingDataWriter writer(files_per_dir);
+  TrainingDataWriter writer(files_per_dir, extension);
   const TrainingDataWriter::PrepareResult prepared = writer.Prepare(
-      format_run_settings(options, annotation, files_per_dir, max_games, inputs));
+      format_run_settings(options, annotation, files_per_dir, extension,
+                          max_games, inputs));
   if (!prepared.error.empty()) {
     std::cerr << prepared.error << std::endl;
     return 1;
   }
-  print_resume_note(prepared);
+  print_resume_note(prepared, extension);
   std::unique_ptr<ReportSink> sink;
   try {
     sink = std::make_unique<ReportSink>(log_path);

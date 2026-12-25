@@ -2,8 +2,10 @@
 
 #include <zlib.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -20,6 +22,8 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr char kTmpSuffix[] = ".tmp";
+constexpr char kTarSuffix[] = ".tar";
+constexpr size_t kTarBlock = 512;
 
 // Flushes what is written on the file system that holds @path to disk. The
 // rename that commits a directory must not reach the disk before the files in
@@ -52,15 +56,98 @@ std::string ReadWholeFile(const fs::path& path) {
   return text.str();
 }
 
+// Removes @suffix from the end of @name, when it is there and is not the whole
+// name.
+bool TakeSuffix(std::string& name, const std::string& suffix) {
+  if (name.size() <= suffix.size() ||
+      name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+    return false;
+  }
+  name.erase(name.size() - suffix.size());
+  return true;
+}
+
+// @path with a "." before its last part.
+fs::path Hidden(const fs::path& path) {
+  return path.parent_path() / ("." + path.filename().string());
+}
+
+// The 512-byte ustar header of a regular file. Owner and time are zero, so the
+// same games always give the same bytes. lczero-training reads the size as
+// octal digits up to a null byte.
+std::string TarHeader(const std::string& name, unsigned long long size) {
+  std::string header(kTarBlock, '\0');
+  const auto put = [&header](size_t offset, const char* text) {
+    std::memcpy(&header[offset], text, std::strlen(text));
+  };
+  char number[24];
+  put(0, name.c_str());
+  put(100, "0000644");
+  put(108, "0000000");
+  put(116, "0000000");
+  std::snprintf(number, sizeof(number), "%011llo", size);
+  put(124, number);
+  put(136, "00000000000");
+  put(148, "        ");  // the checksum counts its own field as spaces
+  header[156] = '0';     // regular file
+  put(257, "ustar");
+  put(263, "00");
+  unsigned int checksum = 0;
+  for (char c : header) checksum += static_cast<unsigned char>(c);
+  std::snprintf(number, sizeof(number), "%06o", checksum);
+  std::memcpy(&header[148], number, 7);  // six digits and a null; a space stays
+  return header;
+}
+
+// Writes the files in @directory into the tar @tar_path, in the order of their
+// games. Without a directory the tar is empty. Throws std::runtime_error when
+// that fails.
+void WriteTar(const fs::path& directory, const fs::path& tar_path) {
+  std::vector<std::string> names;
+  if (fs::is_directory(directory)) {
+    for (const auto& entry : fs::directory_iterator(directory)) {
+      names.push_back(entry.path().filename().string());
+    }
+  }
+  // game_<index>.gz: a longer name has a larger index.
+  std::sort(names.begin(), names.end(),
+            [](const std::string& a, const std::string& b) {
+              return a.size() != b.size() ? a.size() < b.size() : a < b;
+            });
+
+  std::ofstream out(tar_path, std::ios::binary | std::ios::trunc);
+  const std::string zeros(2 * kTarBlock, '\0');
+  for (const std::string& name : names) {
+    const std::string data = ReadWholeFile(directory / name);
+    if (data.empty()) {
+      throw std::runtime_error("Unable to read " + (directory / name).string());
+    }
+    out << TarHeader(name, data.size()) << data;
+    out.write(zeros.data(),
+              (kTarBlock - data.size() % kTarBlock) % kTarBlock);
+  }
+  out.write(zeros.data(), zeros.size());  // two empty blocks end a tar
+  out.close();
+  if (!out) throw std::runtime_error("Unable to write " + tar_path.string());
+}
+
 }  // namespace
 
 TrainingDataWriter::TrainingDataWriter(size_t files_per_directory,
+                                       ChunkExtension extension,
                                        std::string directory_prefix)
     : max_files_per_directory(files_per_directory),
+      extension_(extension),
       dir_prefix(std::move(directory_prefix)) {}
 
 std::string TrainingDataWriter::DirectoryName(size_t directory_index) const {
   return dir_prefix + std::to_string(directory_index);
+}
+
+std::string TrainingDataWriter::WorkDirectoryName(
+    size_t directory_index) const {
+  const std::string name = DirectoryName(directory_index) + kTmpSuffix;
+  return extension_ == ChunkExtension::kTar ? Hidden(name).string() : name;
 }
 
 TrainingDataWriter::PrepareResult TrainingDataWriter::Prepare(
@@ -72,26 +159,29 @@ TrainingDataWriter::PrepareResult TrainingDataWriter::Prepare(
   const std::string stem = prefix_path.filename().string();
   const fs::path run_file = parent / (stem + "run.txt");
 
-  // The numbers of the directories that are there. A name is the prefix, a
-  // number, and for an unfinished one ".tmp".
-  std::vector<size_t> unfinished;
+  // What earlier runs left there. A finished block is a directory or a tar
+  // named the prefix and a number. Unfinished ones end in ".tmp", and those of
+  // a tar run also start with ".".
+  std::vector<fs::path> unfinished;
+  std::unordered_set<size_t> unfinished_numbers;
   if (fs::is_directory(parent)) {
     for (const auto& entry : fs::directory_iterator(parent)) {
-      if (!entry.is_directory()) continue;
+      const bool directory = entry.is_directory();
       std::string name = entry.path().filename().string();
+      const bool hidden = !name.empty() && name.front() == '.';
+      if (hidden) name.erase(0, 1);
       if (name.rfind(stem, 0) != 0) continue;
       name.erase(0, stem.size());
-      bool tmp = false;
-      const std::string suffix = kTmpSuffix;
-      if (name.size() > suffix.size() &&
-          name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
-        tmp = true;
-        name.erase(name.size() - suffix.size());
-      }
+      const bool tmp = TakeSuffix(name, kTmpSuffix);
+      const bool tar = TakeSuffix(name, kTarSuffix);
+      // A tar is a file, everything else is a directory, and only unfinished
+      // ones are hidden.
+      if (tar == directory || (hidden && !tmp)) continue;
       if (!AllDigits(name) || name.size() > 18) continue;
       const size_t number = static_cast<size_t>(std::stoull(name));
       if (tmp) {
-        unfinished.push_back(number);
+        unfinished.push_back(entry.path());
+        unfinished_numbers.insert(number);
       } else {
         finished_directories_.insert(number);
       }
@@ -114,14 +204,14 @@ TrainingDataWriter::PrepareResult TrainingDataWriter::Prepare(
           "directories cannot be mixed with this run.\nEarlier run (" +
           run_file.string() + "):\n" + before + "This run:\n" + settings +
           "Use an empty folder, or remove the " + stem + "<number> directories "
-          "and " + run_file.string() + " to start again.";
+          "or .tar files and " + run_file.string() + " to start again.";
       finished_directories_.clear();
       return result;
     }
   } else if (!finished_directories_.empty()) {
     result.error =
         "Found " + std::to_string(finished_directories_.size()) + " " + stem +
-        "<number> directories but no " + run_file.string() +
+        "<number> directories or .tar files but no " + run_file.string() +
         ", so there is no telling how they were made. Use an empty folder, or "
         "remove them to start again.";
     finished_directories_.clear();
@@ -142,9 +232,11 @@ TrainingDataWriter::PrepareResult TrainingDataWriter::Prepare(
     fs::rename(tmp_file, run_file);
   }
 
-  for (size_t number : unfinished) {
-    fs::remove_all(DirectoryName(number) + kTmpSuffix);
-    ++result.removed;
+  for (const fs::path& path : unfinished) fs::remove_all(path);
+  // A run stopped right after writing a tar leaves the tar and its directory:
+  // that block is finished, so it is not counted as removed.
+  for (size_t number : unfinished_numbers) {
+    if (!finished_directories_.count(number)) ++result.removed;
   }
   result.finished = finished_directories_.size();
   if (!finished_directories_.empty()) {
@@ -175,7 +267,7 @@ bool TrainingDataWriter::WriteGame(
   if (game_chunks.empty()) return false;
 
   const size_t directory_index = file_index / max_files_per_directory;
-  const std::string directory = DirectoryName(directory_index) + kTmpSuffix;
+  const std::string directory = WorkDirectoryName(directory_index);
   EnsureDirectory(directory_index, directory);
   char file_name[32];
   std::snprintf(file_name, sizeof(file_name), "game_%06zu.gz", file_index);
@@ -222,6 +314,10 @@ void TrainingDataWriter::Finish() {
 }
 
 void TrainingDataWriter::Commit(size_t directory_index) {
+  if (extension_ == ChunkExtension::kTar) {
+    CommitTar(directory_index);
+    return;
+  }
   const std::string final_name = DirectoryName(directory_index);
   const std::string tmp_name = final_name + kTmpSuffix;
   if (fs::exists(tmp_name)) {
@@ -232,4 +328,18 @@ void TrainingDataWriter::Commit(size_t directory_index) {
     // empty directory still tells the next run that this part is done.
     fs::create_directories(final_name);
   }
+}
+
+void TrainingDataWriter::CommitTar(size_t directory_index) {
+  const fs::path directory = WorkDirectoryName(directory_index);
+  const fs::path tar = DirectoryName(directory_index) + kTarSuffix;
+  const fs::path tmp = Hidden(tar.string() + kTmpSuffix);
+  // With no game with a position the tar is empty. It still tells the next run
+  // that this part is done.
+  WriteTar(directory, tmp);
+  fs::path parent = tmp.parent_path();
+  if (parent.empty()) parent = ".";
+  FlushFileSystem(parent.string());
+  fs::rename(tmp, tar);
+  fs::remove_all(directory);
 }
