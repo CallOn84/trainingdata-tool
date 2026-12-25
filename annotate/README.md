@@ -16,20 +16,20 @@ The tool uses `python` on Windows and `python3` on Linux, so install the package
 
 ### Lc0
 
-1. Download the bindings from [CallOn84/lc0 Releases](https://github.com/CallOn84/lc0/releases) and unpack them.
-2. Point `PYTHONPATH` at the folder that contains `lczero/`.
-
-```powershell
-# Windows
-$env:PYTHONPATH = "C:\path\to\unzipped"
-```
+Install the bindings from [CallOn84/lc0 Releases](https://github.com/CallOn84/lc0/releases), replacing `<tag>` with the release, such as `v0.32.1`:
 
 ```sh
-# Linux
-export PYTHONPATH=/path/to/unpacked LD_LIBRARY_PATH=/usr/local/cuda/lib64
+python -m pip install lczero-bindings --no-index --find-links https://github.com/CallOn84/lc0/releases/expanded_assets/<tag>
 ```
 
-Needs an NVIDIA GPU and a CPU with AVX2. Linux also needs glibc 2.39 or newer (Ubuntu 24.04) and the CUDA 12 libraries. On WSL2, add `/usr/lib/wsl/lib` to `LD_LIBRARY_PATH`. Supports Python 3.10 to 3.14.
+Needs an NVIDIA GPU, a CPU with AVX2 and the CUDA 12 or 13 toolkit.
+
+- **Windows:** the bindings find CUDA through `PATH`, which the CUDA installer sets up.
+- **Linux:** needs glibc 2.39 or newer (Ubuntu 24.04+). On Ubuntu, install into a virtual environment and run the tool from it. Point the loader at CUDA, adding `/usr/lib/wsl/lib` on WSL2:
+
+```sh
+export LD_LIBRARY_PATH=/usr/local/cuda/lib64
+```
 
 In a test of 259,865 positions, the abstraction layer did roughly 17,300 p/s with six processes (~42.5x faster than stock).
 

@@ -5,9 +5,8 @@ layer ran the lc0 executable over UCI, one round trip per position, and reached 
 RTX 3070 with 8 processes; it was removed.)
 
 The bindings are not part of the lc0 releases. The workflow on the `bindings` branch of CallOn84/lc0 builds them from the
-official lc0 tag for Linux and Windows and publishes a `lczero/` folder (compiled module, empty `__init__.py`) to put on
-`PYTHONPATH`. To build them yourself, build lc0 with `-Dpython_bindings=true` (meson; newer lc0 also needs `pip install
-pybind11`).
+official lc0 tag for Linux and Windows and publishes them as `lczero-bindings` wheels, installed with pip. To build them
+yourself, build lc0 with `-Dpython_bindings=true` (meson; newer lc0 also needs `pip install pybind11`).
 
 lc0 changed the bindings between v0.32 (`Backend.evaluate(*inputs)`, `Output.p_softmax(*indices)`) and v0.33 (both take a
 list). `_call` accepts either.
@@ -56,9 +55,9 @@ def _import_backends():
         import lczero.backends as backends
     except ImportError as exc:
         raise EngineOutputError(
-            "cannot import lczero.backends (lc0's Python bindings). Download the lc0-bindings release for your system from "
-            "https://github.com/CallOn84/lc0/releases (or build lc0 with `-Dpython_bindings=true`) and put the folder that "
-            "CONTAINS lczero/ on PYTHONPATH. On Linux the CUDA libraries must be on LD_LIBRARY_PATH. "
+            "cannot import lczero.backends (lc0's Python bindings). Install lczero-bindings from "
+            "https://github.com/CallOn84/lc0/releases (or build lc0 with `-Dpython_bindings=true`). It needs the CUDA 12 or "
+            "13 libraries: on PATH on Windows, on LD_LIBRARY_PATH on Linux. "
             f"Import error: {exc}") from exc
     return backends
 
