@@ -78,7 +78,7 @@ This version is a fork of the original tool by DanielUranga.
 - [zlib](https://github.com/madler/zlib) for the gzip output
 - `python-chess` and `numpy` for `--annotate`
 - `torch` and the [Maia-3](https://github.com/CSSLab/maia3) package
-- A [patched Stockfish](https://github.com/CallOn84/Stockfish/releases) for the Stockfish layer
+- A [patched Stockfish](https://github.com/CallOn84/Stockfish/releases)
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
